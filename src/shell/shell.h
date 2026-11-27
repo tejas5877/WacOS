@@ -187,6 +187,7 @@ bool LaunchNoOcclusion(const std::wstring& target, const std::wstring& args = L"
 // ou não abriu (quem chamou tenta o jeito comum).
 bool ActivatePackaged(const std::wstring& target, const std::wstring& args = L"");
 void Activate(App& a);          // traz todas as janelas para frente
+void ActivateWindow(HWND h);    // traz uma janela específica para frente (seletor por janela)
 void Hide(App& a);            // Ocultar do Mac: as janelas somem (sem gênio, sem ir para o Dock); clicar no ícone traz de volta
 bool IsHidden(HWND h);
 bool OcultaComGenio(HWND h);  // a janela da frente que o clique no ícone do Dock está ocultando (vai pelo gênio)        // janela oculta pelo Ocultar (minimizada por baixo, mas não aparece no Dock)

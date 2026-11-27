@@ -1348,6 +1348,19 @@ void apps::Activate(App& a) {
     for (auto& w : a.wins) if (!w.minimized) { ForceForeground(w.hwnd); break; }
 }
 
+void apps::ActivateWindow(HWND h) {
+    if (!IsWindow(h)) return;
+    if (IsHidden(h)) {
+        g_hiddenWins.erase(h);
+        RECT de = dock::AppIconTarget(h);
+        if (de.right > de.left && genio::Restore(h, de)) return;
+        ShowWindowAsync(h, SW_SHOWNOACTIVATE);
+    } else if (IsIconic(h)) {
+        shell::Restaurar(h);
+    }
+    ForceForeground(h);
+}
+
 static HWND g_ocultaGenio;  // a janela da frente do app que está sendo ocultado: só ela entra no ícone pelo gênio
 bool apps::OcultaComGenio(HWND h) { return h && h == g_ocultaGenio; }
 void apps::Hide(App& a) {

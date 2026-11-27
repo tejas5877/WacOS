@@ -27,7 +27,7 @@ const UINT_PTR T_SHOW = 1, T_SHOWNOW = 2;
 const UINT WM_SHOWNOW = WM_APP + 31;  // o vidro já está na tela: mostra as janelas
 const UINT SHOW_DELAY = 0;    // sem espera: a janela aparece junto com o Tab (sobra só para o temporizador antigo)
 
-struct Entry { std::wstring id, name; ID2D1Bitmap* bmp = nullptr; bool mac = false; };
+struct Entry { std::wstring id, name; HWND hwnd = nullptr; ID2D1Bitmap* bmp = nullptr; bool mac = false; };
 std::map<std::wstring, ID2D1Bitmap*> g_bmpCache;  // ícone de cada app, guardado entre uma abertura e outra
 
 HWND g_wnd, g_back;
@@ -50,6 +50,41 @@ float PanelW() { return PAD_X * 2 + g_list.size() * PITCH + (TILE - PITCH); }
 void Collect() {
     g_list.clear();  // os ícones ficam no cache
     apps::Refresh();
+    const bool perWindow = shell::Setting(L"seletor_janelas", L"1") != L"0";
+    if (perWindow) {
+        struct Item { App* app; HWND hwnd; std::wstring title; };
+        std::vector<Item> items;
+        auto addWin = [&](App* a, HWND h, const std::wstring& title) {
+            if (!a || !h) return;
+            for (auto& it : items) if (it.hwnd == h) return;
+            items.push_back({ a, h, title });
+        };
+        for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+            if (!IsWindowVisible(h) || IsIconic(h)) continue;
+            DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+            if (pid == GetCurrentProcessId()) continue;
+            App* a = apps::OfWindow(h);
+            if (!a) continue;
+            for (auto& w : a->wins) if (w.hwnd == h) { addWin(a, h, w.title); break; }
+        }
+        for (auto& a : apps::list)
+            for (auto& w : a.wins) addWin(&a, w.hwnd, w.title);
+        if (shell::Setting(L"seletor_finder", L"1") != L"0")
+            for (auto& a : apps::list) if (a.finder && a.wins.empty()) items.push_back({ &a, nullptr, L"" });
+        HWND fgWin = GetForegroundWindow();
+        HWND fgRoot = fgWin ? GetAncestor(fgWin, GA_ROOTOWNER) : nullptr;
+        g_frenteNaLista = !items.empty() && items[0].hwnd && (items[0].hwnd == fgWin || items[0].hwnd == fgRoot);
+        for (auto& it : items) {
+            apps::EnsureIcon(*it.app, 128);
+            Entry e; e.id = it.app->id; e.hwnd = it.hwnd; e.mac = it.app->mac;
+            e.name = it.title.empty() ? it.app->name : it.title;
+            auto f = g_bmpCache.find(it.app->id);
+            if (f != g_bmpCache.end()) e.bmp = f->second;
+            else if (!it.app->icon.empty()) { e.bmp = ui::Bitmap(ui::Gpu(), it.app->iw, it.app->ih, it.app->icon); g_bmpCache[it.app->id] = e.bmp; }
+            g_list.push_back(std::move(e));
+        }
+        return;
+    }
     std::vector<App*> order;
     auto add = [&](App* a) { if (a && std::find(order.begin(), order.end(), a) == order.end()) order.push_back(a); };
     for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
@@ -172,9 +207,10 @@ void Paint() {
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             float cx = PAD_X + g_sel * PITCH + TILE / 2;
+            float lx = std::max(4.f, cx - 120.f), rx = std::min(W - 4.f, cx + 120.f);
             const std::wstring& n = g_list[g_sel].name;
             br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.80f) : D2D1::ColorF(0, 0, 0, 0.70f));
-            dc->DrawTextW(n.c_str(), (UINT32)n.size(), tf, D2D1::RectF(cx - 120, LABEL_CY - 10, cx + 120, LABEL_CY + 10), br);
+            dc->DrawTextW(n.c_str(), (UINT32)n.size(), tf, D2D1::RectF(lx, LABEL_CY - 10, rx, LABEL_CY + 10), br);
             tf->Release();
         }
     }
@@ -239,9 +275,11 @@ int HitIcon(LPARAM l) {
 
 void Commit() {
     App* a = SelectedApp();
+    HWND hw = (g_sel >= 0 && g_sel < (int)g_list.size()) ? g_list[g_sel].hwnd : nullptr;
     Hide();
     if (!a) return;
-    if (a->wins.empty()) apps::Launch(*a);  // o Finder sem janela: abre uma
+    if (hw) apps::ActivateWindow(hw);
+    else if (a->wins.empty()) apps::Launch(*a);  // o Finder sem janela: abre uma
     else apps::Activate(*a);
     Log(L"seletor: %ls", a->name.c_str());
 }
@@ -333,8 +371,9 @@ void seletor::Key(UINT vk) {
     App* a = SelectedApp();
     if (!a) return;
     if (vk == 'Q') {  // encerra o escolhido e continua no seletor (como no Mac)
+        std::wstring qid = a->id;
         apps::Quit(*a);
-        g_list.erase(g_list.begin() + g_sel);
+        g_list.erase(std::remove_if(g_list.begin(), g_list.end(), [&](const Entry& e) { return e.id == qid; }), g_list.end());
         if (g_list.empty()) { Hide(); return; }
         g_sel = std::min(g_sel, (int)g_list.size() - 1);
         KillTimer(g_wnd, T_SHOW);
