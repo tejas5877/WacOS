@@ -30,12 +30,12 @@ const UINT SHOW_DELAY = 0;    // sem espera: a janela aparece junto com o Tab (s
 struct Entry { std::wstring id, name; HWND hwnd = nullptr; ID2D1Bitmap* bmp = nullptr; bool mac = false; };
 std::map<std::wstring, ID2D1Bitmap*> g_bmpCache;  // ícone de cada app, guardado entre uma abertura e outra
 
-HWND g_wnd, g_back;
+HWND g_wnd, g_back, g_prevFg;
 bool g_glass;
 ui::GpuSurface g_s;
 std::vector<Entry> g_list;
 int g_sel = 0;
-POINT g_cursorRef{};  // onde o cursor estava quando o seletor abriu: só mexer o mouse muda a seleção (issue #324)
+int g_downIcon = -1;
 bool g_frenteNaLista;  // o 1º da lista é o app que está na frente (senão o Tab começa nele, não no 2º)
 bool g_active, g_visible;
 float g_k = 1;  // encolhe tudo quando não cabe na tela
@@ -49,6 +49,8 @@ float PanelW() { return PAD_X * 2 + g_list.size() * PITCH + (TILE - PITCH); }
 // ordem de uso: a ordem das janelas na tela (a de cima é a mais recente), depois os minimizados
 void Collect() {
     g_list.clear();  // os ícones ficam no cache
+    HWND fgCur = GetForegroundWindow();
+    g_prevFg = (fgCur && fgCur != g_wnd && fgCur != g_back) ? fgCur : nullptr;
     apps::Refresh();
     const bool perWindow = shell::Setting(L"seletor_janelas", L"1") != L"0";
     if (perWindow) {
@@ -219,20 +221,46 @@ void Paint() {
     if (g_glass) backdrop::Set(g_back, (float)wpx, (float)hpx, R * g_k * sc, dark ? D2D1::ColorF(0.15f, 0.15f, 0.16f, tahoe ? 0.45f : 0.62f) : D2D1::ColorF(0.96f, 0.96f, 0.95f, tahoe ? 0.30f : 0.42f));
 }
 
+bool IsFullscreenWin(HWND h) {
+    if (!h || !IsWindow(h)) return false;
+    MONITORINFO mi{ sizeof(mi) };
+    if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+    RECT r{}; if (!GetWindowRect(h, &r)) return false;
+    return r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom
+        && !(GetWindowLongW(h, GWL_STYLE) & WS_CAPTION);
+}
+
+void TakeFocus() {
+    ClipCursor(nullptr);
+    HWND fg = GetForegroundWindow();
+    if (fg == g_wnd) return;
+    DWORD ft = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+    bool att = ft && ft != me && AttachThreadInput(me, ft, TRUE);
+    SetForegroundWindow(g_wnd);
+    BringWindowToTop(g_wnd);
+    SetFocus(g_wnd);
+    if (att) AttachThreadInput(me, ft, FALSE);
+    ClipCursor(nullptr);
+}
+
 void ShowNow() {
     KillTimer(g_wnd, T_SHOWNOW);
     if (!g_visible || IsWindowVisible(g_wnd)) return;
     if (!liquid::Leopard()) SetWindowPos(g_back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);  // Leopard: sem o vidro
-    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    // Ativa o seletor para tirar o foco de jogos em tela cheia (para o jogo parar de prender/recentrar o cursor no meio da tela)
+    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    TakeFocus();
 }
 
 void Show() {
     if (g_visible || !g_active) return;
+    ClipCursor(nullptr);
+    g_downIcon = -1;
     Metricas();
     MONITORINFO mi{ sizeof(mi) };
-    POINT c; GetCursorPos(&c);
-    g_cursorRef = c;
-    GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY), &mi);
+    HMONITOR mon = g_prevFg ? MonitorFromWindow(g_prevFg, MONITOR_DEFAULTTOPRIMARY) : nullptr;
+    if (!mon) { POINT c; GetCursorPos(&c); mon = MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY); }
+    GetMonitorInfoW(mon, &mi);
     g_mon = mi.rcMonitor;
     float sc = Sc();
     float maxW = (g_mon.right - g_mon.left) * 0.94f / sc;
@@ -246,18 +274,27 @@ void Show() {
     SetWindowPos(g_back, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
     // Mostra só depois que o vidro redesenhado chegou à tela: a janela do vidro guarda o que tinha da última
     // vez, e aparecendo junto com o desenho novo ela mostrava a janela antiga por um quadro ou dois.
-    if (g_glass) { backdrop::AfterCommit(g_wnd, WM_SHOWNOW); SetTimer(g_wnd, T_SHOWNOW, 50, nullptr); }
+    bool fsPrev = jogo::Ativo() || IsFullscreenWin(g_prevFg);
+    if (g_glass && !fsPrev) { backdrop::AfterCommit(g_wnd, WM_SHOWNOW); SetTimer(g_wnd, T_SHOWNOW, 50, nullptr); }
     else ShowNow();
 }
 
-void Hide() {
+void Hide(bool restorePrev = false) {
     KillTimer(g_wnd, T_SHOW);
     KillTimer(g_wnd, T_SHOWNOW);
+    bool wasFg = GetForegroundWindow() == g_wnd;
     ShowWindow(g_wnd, SW_HIDE);
     ShowWindow(g_back, SW_HIDE);
     g_visible = false;
     g_active = false;
+    g_downIcon = -1;
     for (auto& e : g_list) e.bmp = nullptr;  // continuam no cache
+    HWND prev = g_prevFg;
+    g_prevFg = nullptr;
+    if (restorePrev && wasFg && prev && IsWindow(prev)) {
+        if (IsIconic(prev)) shell::Restaurar(prev);
+        SetForegroundWindow(prev);
+    }
 }
 
 App* SelectedApp() {
@@ -276,11 +313,11 @@ int HitIcon(LPARAM l) {
 void Commit() {
     App* a = SelectedApp();
     HWND hw = (g_sel >= 0 && g_sel < (int)g_list.size()) ? g_list[g_sel].hwnd : nullptr;
-    Hide();
-    if (!a) return;
+    if (!a) { Hide(false); return; }
     if (hw) apps::ActivateWindow(hw);
-    else if (a->wins.empty()) apps::Launch(*a);  // o Finder sem janela: abre uma
-    else apps::Activate(*a);
+    else if (!a->wins.empty()) apps::Activate(*a);
+    Hide(false);
+    if (!hw && a->wins.empty()) apps::Launch(*a);  // o Finder sem janela: abre uma
     Log(L"seletor: %ls", a->name.c_str());
 }
 
@@ -289,18 +326,17 @@ LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); Paint(); return 0; }
     case WM_TIMER: if (w == T_SHOW) { KillTimer(h, T_SHOW); Show(); } else if (w == T_SHOWNOW) ShowNow(); return 0;  // segurança: o aviso não veio
     case WM_SHOWNOW: ShowNow(); return 0;
-    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;  // o app de baixo continua com o teclado
-    case WM_CLOSE: if (g_active) Hide(); return 0;  // nunca destrói (o seletor vive enquanto o Shell vive)
-    case WM_MOUSEMOVE: {
-        // o Windows manda WM_MOUSEMOVE para a janela que aparece debaixo de um cursor parado (jogo que prende o mouse
-        // no centro): sem mexer o mouse, a seleção do teclado não pode ser trocada pelo ícone que ficou embaixo dele
-        POINT p; GetCursorPos(&p);
-        if (p.x == g_cursorRef.x && p.y == g_cursorRef.y) return 0;
-        g_cursorRef = p;
-        int i = HitIcon(l); if (i >= 0 && i != g_sel) { g_sel = i; Paint(); }
+    case WM_SETCURSOR: SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return TRUE;
+    case WM_CLOSE: if (g_active) Hide(true); return 0;  // nunca destrói (o seletor vive enquanto o Shell vive)
+    // Sem troca por hover (WM_MOUSEMOVE) e clique só vale se começou e terminou dentro do mesmo ícone (como no Alt+Tab do Win11)
+    case WM_LBUTTONDOWN: g_downIcon = HitIcon(l); return 0;
+    case WM_LBUTTONUP: {
+        int down = g_downIcon; g_downIcon = -1;
+        int i = HitIcon(l);
+        if (down >= 0 && i == down) { g_sel = i; Commit(); }
         return 0;
     }
-    case WM_LBUTTONUP: { int i = HitIcon(l); if (i >= 0) { g_sel = i; Commit(); } return 0; }
+    case WM_CAPTURECHANGED: g_downIcon = -1; return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
@@ -322,14 +358,15 @@ bool seletor::Create(HINSTANCE hi) {
     RegisterClassW(&bc);
     WNDCLASSW wc{}; wc.lpfnWndProc = Proc; wc.hInstance = hi; wc.lpszClassName = L"ShellSeletor"; wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
-    DWORD ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    g_back = CreateWindowExW(ex | WS_EX_NOREDIRECTIONBITMAP, bc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
-    g_wnd = CreateWindowExW(ex | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"Seletor de Apps", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
+    DWORD exBack = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+    DWORD exWnd = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    g_back = CreateWindowExW(exBack | WS_EX_NOREDIRECTIONBITMAP, bc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
+    g_wnd = CreateWindowExW(exWnd | WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, L"Seletor de Apps", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
     if (!g_wnd || !g_back) return false;
     g_glass = backdrop::Attach(g_back);
     if (!g_glass) {
         DestroyWindow(g_back);
-        g_back = CreateWindowExW(ex, bc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
+        g_back = CreateWindowExW(exBack, bc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
         DWORD corner = 2; DwmSetWindowAttribute(g_back, 33, &corner, sizeof(corner));
         ui::Acrylic(g_back, ui::Dark() ? 0xC0201E1Eu : 0xC0F6F6F6u);
     } else { DWORD corner = 1; DwmSetWindowAttribute(g_back, 33, &corner, sizeof(corner)); }
@@ -365,7 +402,7 @@ void seletor::Step(int dir) {
 
 void seletor::Key(UINT vk) {
     if (!g_active) return;
-    if (vk == VK_ESCAPE) { Hide(); return; }
+    if (vk == VK_ESCAPE) { Hide(true); return; }
     if (vk == VK_LEFT) { Step(-1); return; }
     if (vk == VK_RIGHT) { Step(1); return; }
     App* a = SelectedApp();
@@ -374,7 +411,7 @@ void seletor::Key(UINT vk) {
         std::wstring qid = a->id;
         apps::Quit(*a);
         g_list.erase(std::remove_if(g_list.begin(), g_list.end(), [&](const Entry& e) { return e.id == qid; }), g_list.end());
-        if (g_list.empty()) { Hide(); return; }
+        if (g_list.empty()) { Hide(true); return; }
         g_sel = std::min(g_sel, (int)g_list.size() - 1);
         KillTimer(g_wnd, T_SHOW);
         g_visible = false;  // o painel encolhe: mostra de novo, recentrado
