@@ -6,3 +6,10 @@ Status: DONE
 Summary: Rebased custom patches (seletor_janelas, fullscreen cursor/no-mouse-interruption, menubar ShowAt/K_TRAY, dock_previews with View() multi-monitor support) onto renzyxx/WacOS build-62 (db39716) and verified syntax with g++.
 Files: src/shell/seletor.cpp, src/shell/menubar.cpp, src/shell/dock.cpp, PRD.md
 Learnings: build-62 moved Dock per-monitor state into View() (including View().fullscreen) and added CmdHeld() tray dragging in BarProc; both were preserved.
+---
+Timestamp: 2026-12-01T19:36:20+05:30
+Task: Task 2 - Persistent auto-update overlay
+Status: DONE
+Summary: Added post-update custom fork overlay to tools/atualizar-github.ps1 (rebases origin/main, builds via tejas5877/WacOS Actions, deploys custom WacOSShell.exe, preserves atualizar-github.ps1, restarts via Task Scheduler) and enabled atualizacao_automatica=1 + wacos-custom-repo.txt.
+Files: tools/atualizar-github.ps1, PRD.md
+Learnings: PowerShell parser check validates syntax without running the full network update.
