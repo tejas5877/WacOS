@@ -40,6 +40,18 @@ bool g_mostraFinder = true;
 int g_indicador = 0;         // dock_indicador: 0 ponto, 1 traço
 bool g_minNoIcone = false;   // dock_minimizar_no_icone (issue #8): minimizada vai para o ícone do app, sem miniatura no Dock
 bool g_rotulos = true;       // dock_rotulos: o nome do app ao passar o ponteiro
+bool g_hoverPreviews = true; // dock_previews: Win11-style hover window previews on Dock icons
+const UINT_PTR TIMER_PREV_SHOW = 91, TIMER_PREV_HIDE = 92;
+struct PrevWin { HWND hwnd; std::wstring title; bool minimized; D2D1_RECT_F card{}; D2D1_RECT_F thumb{}; D2D1_RECT_F close{}; };
+HWND g_prevWnd = nullptr, g_prevHost = nullptr;
+ui::GpuSurface g_prevS;
+std::vector<PrevWin> g_prevWins;
+std::map<HWND, HTHUMBNAIL> g_prevThumbs;
+std::wstring g_prevAppId;
+int g_prevHover = -1, g_prevCloseHover = -1, g_prevDown = -1, g_prevCloseDown = -1;
+bool g_prevOpen = false;
+int g_prevPendingItem = -1;
+float g_prevW = 0, g_prevH = 0, g_prevSc = 1.f;
 float g_large = 128;        // tamanho máximo na ampliação
 bool g_magnify = false;
 bool g_autohide = false;
@@ -946,6 +958,10 @@ bool WantHidden() {
     LONG dist = Pos() == 1 ? c.x - mon.left : Pos() == 2 ? mon.right - 1 - c.x : mon.bottom - 1 - c.y;
     bool nearEdge = along && dist >= 0 && (dist <= 1 || (View().reveal > 0.5f && dist < (LONG)((View().bg.bottom - View().bg.top + 30) * sc)));
     if (g_smart && GetTickCount() - View().coverAt >= 100) { View().coverAt = GetTickCount(); View().covered = WindowOverDock(); }
+    if (g_prevOpen && g_prevWnd && IsWindowVisible(g_prevWnd)) {
+        RECT pr{};
+        if (GetWindowRect(g_prevWnd, &pr) && PtInRect(&pr, c)) return false;
+    }
     return (!g_smart || View().covered) && !nearEdge && View().press < 0;
 }
 
@@ -1210,6 +1226,7 @@ void DrawCalendarDate(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* br, D2D1_RECT
 struct LabelBox { D2D1_RECT_F r{}; D2D1_POINT_2F tri[3]{}; std::wstring t; };
 bool LabelGeom(int lab, LabelBox& L) {
     if (!g_rotulos || lab < 0 || lab >= (int)View().items.size() || View().items[lab].kind == I_SEP || View().reveal <= 0.9f) return false;
+    if (g_prevOpen && View().items[lab].kind == I_APP && View().items[lab].app >= 0 && View().items[lab].app < (int)apps::list.size() && apps::list[View().items[lab].app].id == g_prevAppId) return false;
     auto& it = View().items[lab];
     L.t = Label(it);
     float tw = ui::TextWidth(g_tfLabel, L.t) + 22, th = 26;
@@ -2045,6 +2062,241 @@ struct DockDrop : IDropTarget {
 
 bool CreateView(HINSTANCE hi);
 void SyncDisplays();
+void ClearPrevThumbs() {
+    for (auto& [hw, th] : g_prevThumbs) if (th) DwmUnregisterThumbnail(th);
+    g_prevThumbs.clear();
+}
+
+void HidePreviews() {
+    if (g_prevHost && IsWindow(g_prevHost)) {
+        KillTimer(g_prevHost, TIMER_PREV_SHOW);
+        KillTimer(g_prevHost, TIMER_PREV_HIDE);
+    }
+    ClearPrevThumbs();
+    if (g_prevWnd) ShowWindow(g_prevWnd, SW_HIDE);
+    g_prevOpen = false;
+    g_prevHost = nullptr;
+    g_prevWins.clear();
+    g_prevAppId.clear();
+    g_prevHover = g_prevCloseHover = g_prevDown = g_prevCloseDown = -1;
+    g_prevPendingItem = -1;
+}
+
+void PaintPreviews() {
+    if (!g_prevOpen || !g_prevWnd || g_prevWins.empty()) return;
+    float sc = g_prevSc;
+    int wpx = (int)std::lround(g_prevW * sc), hpx = (int)std::lround(g_prevH * sc);
+    auto* dc = ui::GpuBegin(g_prevS, wpx, hpx, sc);
+    if (!dc) return;
+    bool dark = ui::Dark();
+    ID2D1SolidColorBrush* br = nullptr;
+    dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &br);
+    br->SetColor(dark ? D2D1::ColorF(0.14f, 0.14f, 0.15f, 0.92f) : D2D1::ColorF(0.95f, 0.95f, 0.96f, 0.94f));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0, 0, g_prevW, g_prevH), 12, 12), br);
+    br->SetColor(D2D1::ColorF(1, 1, 1, dark ? 0.14f : 0.45f));
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, g_prevW - 0.5f, g_prevH - 0.5f), 11.5f, 11.5f), br, 1);
+
+    IDWriteTextFormat* tf = ui::Format(11.5f, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (tf) {
+        tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    }
+    for (int i = 0; i < (int)g_prevWins.size(); i++) {
+        auto& pw = g_prevWins[i];
+        bool hv = (i == g_prevHover);
+        if (hv) {
+            br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.12f) : D2D1::ColorF(0, 0, 0, 0.08f));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(pw.card, 8, 8), br);
+            br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.20f) : D2D1::ColorF(0, 0, 0, 0.14f));
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pw.card.left + 0.5f, pw.card.top + 0.5f, pw.card.right - 0.5f, pw.card.bottom - 0.5f), 7.5f, 7.5f), br, 1);
+        }
+        br->SetColor(dark ? D2D1::ColorF(0.08f, 0.08f, 0.09f, 0.55f) : D2D1::ColorF(0.88f, 0.88f, 0.90f, 0.65f));
+        dc->FillRoundedRectangle(D2D1::RoundedRect(pw.thumb, 6, 6), br);
+        if (tf) {
+            float tx1 = pw.card.left + 8, tx2 = hv ? pw.close.left - 4 : pw.card.right - 8;
+            br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.09f, 0.92f));
+            std::wstring t = pw.title;
+            while (t.size() > 1 && ui::TextWidth(tf, t + L"\u2026") > std::max(20.f, tx2 - tx1)) t.pop_back();
+            if (t.size() < pw.title.size()) t += L"\u2026";
+            dc->DrawTextW(t.c_str(), (UINT32)t.size(), tf, D2D1::RectF(tx1, pw.card.top + 3, tx2, pw.card.top + 25), br);
+        }
+        if (hv) {
+            if (i == g_prevCloseHover) {
+                br->SetColor(D2D1::ColorF(0.85f, 0.25f, 0.25f, 0.85f));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(pw.close, 4, 4), br);
+            }
+            br->SetColor(i == g_prevCloseHover ? D2D1::ColorF(1, 1, 1, 0.98f) : (dark ? D2D1::ColorF(1, 1, 1, 0.72f) : D2D1::ColorF(0.1f, 0.1f, 0.1f, 0.72f)));
+            float cx = (pw.close.left + pw.close.right) * 0.5f, cy = (pw.close.top + pw.close.bottom) * 0.5f;
+            dc->DrawLine({ cx - 3.5f, cy - 3.5f }, { cx + 3.5f, cy + 3.5f }, br, 1.3f);
+            dc->DrawLine({ cx + 3.5f, cy - 3.5f }, { cx - 3.5f, cy + 3.5f }, br, 1.3f);
+        }
+    }
+    if (tf) tf->Release();
+    br->Release();
+    ui::GpuEnd(g_prevS);
+}
+
+void ShowPreviewsForItem(int itemIdx) {
+    if (!g_hoverPreviews || !g_prevWnd || !View().icons || View().fullscreen || g_desligado || View().dragging || View().resizing || View().reveal <= 0.9f) { HidePreviews(); return; }
+    if (itemIdx < 0 || itemIdx >= (int)View().items.size() || View().items[itemIdx].kind != I_APP) { HidePreviews(); return; }
+    int appIdx = View().items[itemIdx].app;
+    if (appIdx < 0 || appIdx >= (int)apps::list.size()) { HidePreviews(); return; }
+    App& a = apps::list[appIdx];
+    std::vector<PrevWin> wins;
+    for (auto& w : a.wins) {
+        if (!IsWindow(w.hwnd)) continue;
+        std::wstring title = w.title.empty() ? a.name : w.title;
+        wins.push_back({ w.hwnd, title, w.minimized });
+    }
+    if (wins.empty()) { HidePreviews(); return; }
+
+    ClearPrevThumbs();
+    g_prevWins = std::move(wins);
+    g_prevAppId = a.id;
+    g_prevHost = View().icons;
+    g_prevHover = g_prevCloseHover = g_prevDown = g_prevCloseDown = -1;
+
+    RECT mon = Monitor();
+    float sc = Sc();
+    g_prevSc = sc;
+    float monW = (mon.right - mon.left) / sc;
+    int n = (int)g_prevWins.size();
+    const float PAD = 8, GAP = 8, TITLE_H = 26;
+    float cardW = 204, cardH = 146;
+    float availW = monW * 0.92f - PAD * 2 - GAP * std::max(0, n - 1);
+    if (n * cardW > availW && n > 0) {
+        float k = std::max(0.45f, availW / (n * cardW));
+        cardW *= k; cardH = TITLE_H + (cardH - TITLE_H) * k;
+    }
+    g_prevW = PAD * 2 + n * cardW + std::max(0, n - 1) * GAP;
+    g_prevH = PAD * 2 + cardH;
+
+    for (int i = 0; i < n; i++) {
+        float x = PAD + i * (cardW + GAP), y = PAD;
+        g_prevWins[i].card = { x, y, x + cardW, y + cardH };
+        g_prevWins[i].thumb = { x + 6, y + TITLE_H, x + cardW - 6, y + cardH - 6 };
+        g_prevWins[i].close = { x + cardW - 22, y + 5, x + cardW - 6, y + 21 };
+    }
+
+    auto& it = View().items[itemIdx];
+    RECT strip = Strip();
+    int wpx = (int)std::lround(g_prevW * sc), hpx = (int)std::lround(g_prevH * sc);
+    int px = 0, py = 0;
+    if (!Vert()) {
+        float iconCenterX = strip.left + it.cx * sc;
+        px = (int)std::lround(iconCenterX - wpx * 0.5f);
+        py = (int)std::lround(strip.top + (View().bg.top - 8) * sc - hpx);
+    } else {
+        D2D1_POINT_2F tip = ToWin(it.cx, View().bg.top + PAD_TOP + View().tile * 0.5f);
+        py = (int)std::lround(strip.top + tip.y * sc - hpx * 0.5f);
+        D2D1_RECT_F bgw = RectToWin(View().bg);
+        px = Pos() == 1 ? (int)std::lround(strip.left + (bgw.right + 8) * sc) : (int)std::lround(strip.left + (bgw.left - 8) * sc - wpx);
+    }
+    px = std::clamp<int>(px, mon.left + 6, std::max<int>(mon.left + 6, mon.right - wpx - 6));
+    py = std::clamp<int>(py, mon.top + 6, std::max<int>(mon.top + 6, mon.bottom - hpx - 6));
+
+    g_prevOpen = true;
+    SetWindowPos(g_prevWnd, HWND_TOPMOST, px, py, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    for (int i = 0; i < n; i++) {
+        auto& pw = g_prevWins[i];
+        HTHUMBNAIL th = nullptr;
+        if (SUCCEEDED(DwmRegisterThumbnail(g_prevWnd, pw.hwnd, &th)) && th) {
+            g_prevThumbs[pw.hwnd] = th;
+            SIZE sz{};
+            float tw = pw.thumb.right - pw.thumb.left, thh = pw.thumb.bottom - pw.thumb.top;
+            float rx = pw.thumb.left, ry = pw.thumb.top, rw = tw, rh = thh;
+            if (SUCCEEDED(DwmQueryThumbnailSourceSize(th, &sz)) && sz.cx > 0 && sz.cy > 0) {
+                float s = std::min(tw / sz.cx, thh / sz.cy);
+                rw = sz.cx * s; rh = sz.cy * s;
+                rx = pw.thumb.left + (tw - rw) * 0.5f;
+                ry = pw.thumb.top + (thh - rh) * 0.5f;
+            }
+            DWM_THUMBNAIL_PROPERTIES tp{};
+            tp.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY | DWM_TNP_OPACITY;
+            tp.rcDestination = { (LONG)std::lround(rx * sc), (LONG)std::lround(ry * sc), (LONG)std::lround((rx + rw) * sc), (LONG)std::lround((ry + rh) * sc) };
+            tp.fVisible = TRUE;
+            tp.fSourceClientAreaOnly = FALSE;
+            tp.opacity = 255;
+            DwmUpdateThumbnailProperties(th, &tp);
+        }
+    }
+    PaintPreviews();
+}
+
+int HitPrevCard(float x, float y) {
+    for (int i = 0; i < (int)g_prevWins.size(); i++) {
+        auto& r = g_prevWins[i].card;
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return i;
+    }
+    return -1;
+}
+
+LRESULT CALLBACK PrevProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    float sc = g_prevSc > 0 ? g_prevSc : 1.f;
+    switch (m) {
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); PaintPreviews(); return 0; }
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, h, 0 };
+        TrackMouseEvent(&tme);
+        if (g_prevHost) KillTimer(g_prevHost, TIMER_PREV_HIDE);
+        float x = GET_X_LPARAM(l) / sc, y = GET_Y_LPARAM(l) / sc;
+        int hv = HitPrevCard(x, y);
+        int chv = -1;
+        if (hv >= 0) {
+            auto& cr = g_prevWins[hv].close;
+            if (x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom) chv = hv;
+        }
+        if (hv != g_prevHover || chv != g_prevCloseHover) {
+            g_prevHover = hv; g_prevCloseHover = chv;
+            PaintPreviews();
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        g_prevHover = g_prevCloseHover = -1;
+        PaintPreviews();
+        if (g_prevHost) SetTimer(g_prevHost, TIMER_PREV_HIDE, 150, nullptr);
+        return 0;
+    case WM_LBUTTONDOWN: {
+        float x = GET_X_LPARAM(l) / sc, y = GET_Y_LPARAM(l) / sc;
+        int hv = HitPrevCard(x, y);
+        g_prevDown = hv;
+        g_prevCloseDown = -1;
+        if (hv >= 0) {
+            auto& cr = g_prevWins[hv].close;
+            if (x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom) g_prevCloseDown = hv;
+        }
+        SetCapture(h);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        int down = g_prevDown, cdown = g_prevCloseDown;
+        g_prevDown = g_prevCloseDown = -1;
+        ReleaseCapture();
+        float x = GET_X_LPARAM(l) / sc, y = GET_Y_LPARAM(l) / sc;
+        int hv = HitPrevCard(x, y);
+        if (cdown >= 0 && hv == cdown) {
+            auto& cr = g_prevWins[cdown].close;
+            if (x >= cr.left && x <= cr.right && y >= cr.top && y <= cr.bottom) {
+                HWND target = g_prevWins[cdown].hwnd;
+                HidePreviews();
+                PostMessageW(target, WM_CLOSE, 0, 0);
+                return 0;
+            }
+        }
+        if (down >= 0 && hv == down) {
+            HWND target = g_prevWins[down].hwnd;
+            HidePreviews();
+            apps::ActivateWindow(target);
+        }
+        return 0;
+    }
+    case WM_CAPTURECHANGED: g_prevDown = g_prevCloseDown = -1; return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_NCCREATE)
         SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW*)l)->lpCreateParams);
@@ -2107,6 +2359,8 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         float head = g_magnify ? g_large - View().tile : 0;
         if (y < View().bg.top - head || x < View().bg.left - View().tile || x > View().bg.right + View().tile) {
             if (View().mouseX >= 0 || View().hover >= 0) { View().mouseX = -1; View().hover = -1; if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true); Paint(); }
+            KillTimer(h, TIMER_PREV_SHOW); g_prevPendingItem = -1;
+            if (g_prevOpen) SetTimer(h, TIMER_PREV_HIDE, 150, nullptr);
             return 0;
         }
         bool entering = View().mouseX < 0;
@@ -2114,13 +2368,29 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (entering && g_magnify) RaiseLayers();
         if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true);
         int hv = HitTest(x, y);
+        if (g_hoverPreviews && hv >= 0 && View().items[hv].kind == I_APP && View().items[hv].app >= 0 && View().items[hv].app < (int)apps::list.size() && !apps::list[View().items[hv].app].wins.empty()) {
+            KillTimer(h, TIMER_PREV_HIDE);
+            if (g_prevOpen) {
+                if (apps::list[View().items[hv].app].id != g_prevAppId || g_prevHost != h) ShowPreviewsForItem(hv);
+            } else if (g_prevPendingItem != hv || g_prevHost != h) {
+                g_prevPendingItem = hv;
+                g_prevHost = h;
+                SetTimer(h, TIMER_PREV_SHOW, 220, nullptr);
+            }
+        } else {
+            KillTimer(h, TIMER_PREV_SHOW); g_prevPendingItem = -1;
+            if (g_prevOpen) SetTimer(h, TIMER_PREV_HIDE, 150, nullptr);
+        }
         if (hv != View().hover || g_magnify) { View().hover = hv; Paint(); }
         return 0;
     }
     case WM_MOUSELEAVE:
         if (!View().dragging) { View().mouseX = -1; View().hover = -1; if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true); Paint(); }
+        KillTimer(h, TIMER_PREV_SHOW); g_prevPendingItem = -1;
+        if (g_prevOpen) SetTimer(h, TIMER_PREV_HIDE, 150, nullptr);
         return 0;
     case WM_LBUTTONDOWN: {
+        HidePreviews();
         D2D1_POINT_2F lp = ToLocal(GET_X_LPARAM(l) / sc, GET_Y_LPARAM(l) / sc);
         if (HitSep(lp.x, lp.y)) {
             POINT c; GetCursorPos(&c);
@@ -2213,6 +2483,20 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DOCKSTACK: Paint(); return 0;
     case WM_TIMER:
         if (w == TIMER_DISPLAYS) { SyncDisplays(); return 0; }
+        if (w == TIMER_PREV_SHOW) {
+            KillTimer(h, TIMER_PREV_SHOW);
+            int idx = g_prevPendingItem; g_prevPendingItem = -1;
+            if (idx >= 0 && idx == View().hover) { ShowPreviewsForItem(idx); Paint(); }
+            return 0;
+        }
+        if (w == TIMER_PREV_HIDE) {
+            KillTimer(h, TIMER_PREV_HIDE);
+            POINT c; GetCursorPos(&c);
+            RECT pr{};
+            bool overPrev = g_prevWnd && IsWindowVisible(g_prevWnd) && GetWindowRect(g_prevWnd, &pr) && PtInRect(&pr, c);
+            if (!overPrev) { HidePreviews(); Paint(); }
+            return 0;
+        }
         if (w == TIMER_HIDECHECK) {
             if (!g_autohide) { KillTimer(h, TIMER_HIDECHECK); return 0; }
             if (WantHidden() != View().hidden) { KillTimer(h, TIMER_HIDECHECK); ui::FrameClock(View().icons, WM_DOCKFRAME, true); }
@@ -2306,6 +2590,7 @@ static void ReadSettings() {
     g_indicador = shell::Setting(L"dock_indicador", L"ponto") == L"traco" ? 1 : 0;
     g_minNoIcone = shell::Setting(L"dock_minimizar_no_icone", L"0") == L"1";
     g_rotulos = shell::Setting(L"dock_rotulos", L"1") != L"0";
+    g_hoverPreviews = shell::Setting(L"dock_previews", L"1") != L"0";
     std::wstring pos = shell::Setting(L"dock_posicao", L"baixo");
     g_pos = pos == L"esquerda" ? 1 : pos == L"direita" ? 2 : 0;
     g_customIcon.clear();  // a pasta de ícones próprios pode ter mudado
@@ -2463,6 +2748,14 @@ bool dock::Create(HINSTANCE hi) {
     RegisterClassW(&oc);
 
     g_owner = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, oc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, hi, nullptr);
+    WNDCLASSW pc{}; pc.lpfnWndProc = PrevProc; pc.hInstance = hi; pc.lpszClassName = L"ShellDockPreviews"; pc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassW(&pc);
+    g_prevWnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, pc.lpszClassName, L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, hi, nullptr);
+    if (g_prevWnd) {
+        DWORD pcorn = 2; DwmSetWindowAttribute(g_prevWnd, 33, &pcorn, sizeof(pcorn));
+        apps::ours.push_back(g_prevWnd);
+        g_prevS.hwnd = g_prevWnd;
+    }
     WNDCLASSW tc{}; tc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
         if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
         if (m == WM_NCHITTEST) return HTTRANSPARENT;  // o clique vai para a janela dos ícones, por cima

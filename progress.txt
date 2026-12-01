@@ -1,0 +1,8 @@
+=== Ralph Loop Progress Log ===
+---
+Timestamp: 2026-12-01T19:35:30+05:30
+Task: Task 1 - Rebase onto build-62 (db39716) & syntax-check
+Status: DONE
+Summary: Rebased custom patches (seletor_janelas, fullscreen cursor/no-mouse-interruption, menubar ShowAt/K_TRAY, dock_previews with View() multi-monitor support) onto renzyxx/WacOS build-62 (db39716) and verified syntax with g++.
+Files: src/shell/seletor.cpp, src/shell/menubar.cpp, src/shell/dock.cpp, PRD.md
+Learnings: build-62 moved Dock per-monitor state into View() (including View().fullscreen) and added CmdHeld() tray dragging in BarProc; both were preserved.

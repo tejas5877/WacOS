@@ -2122,11 +2122,12 @@ void Run(int id, App* app) {
     }
 }
 
-int g_closedHit = -1; DWORD g_closedHitAt;  // o título cujo menu acabou de fechar (clicar nele de novo só fecha)
+int g_closedHit = -1; DWORD g_closedHitAt;
+int g_downTray = -1; HWND g_downTrayBar = nullptr;  // o título cujo menu acabou de fechar (clicar nele de novo só fecha)
 // trocando de menu pelo ponteiro (issue #58): o menu novo abre logo em seguida, então o app da frente não recebe a
 // frente de volta no meio (ganhava e perdia a frente a cada título: a janela dele piscava)
 bool g_trocando = false;
-void ShowAt(int hit, const std::vector<ctxmenu::Item>& items, std::function<void(int)> done) {
+void ShowAt(int hit, const std::vector<ctxmenu::Item>& items, std::function<void(int)> done, bool restoreOnPick = true) {
     g_open = hit;
     g_openBar = Cur();
     Render();
@@ -2147,7 +2148,7 @@ void ShowAt(int hit, const std::vector<ctxmenu::Item>& items, std::function<void
     g_open = -1;
     Render();
     if (g_trocando) g_trocando = false;
-    else if (g_fg && IsWindow(g_fg)) SetForegroundWindow(g_fg);
+    else if ((!id || restoreOnPick) && g_fg && IsWindow(g_fg)) SetForegroundWindow(g_fg);
     if (id) done(id);
 }
 
@@ -2174,7 +2175,7 @@ void Click(D2D1_POINT_2F p, bool right) {
             std::sort(files.begin(), files.end(), [](auto& a, auto& b) { return a.first > b.first; });
             if (id - 4000 < (int)files.size()) Open(files[id - 4000].second.c_str());
         } else Run(id, app);
-    }); break;
+    }, false); break;
     case K_APP: ShowAt(hit, AppMenu(app), [&](int id) { Run(id, app); }); break;
     case K_MENU:
         if (g_hmenu && IsMenu(g_hmenu)) {
@@ -2254,7 +2255,7 @@ void Click(D2D1_POINT_2F p, bool right) {
                 return;
             }
             tray::Click(i, op == 1 ? WM_RBUTTONUP : WM_LBUTTONUP, spt);
-        });
+        }, false);
         break;
     }
     case K_SPOT: spotlight::Toggle(); break;
@@ -2497,12 +2498,41 @@ LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
             }
         }
-        Click(pt, m == WM_RBUTTONUP);
+        auto hitAt = [&](D2D1_POINT_2F p) {
+            for (int i = 0; i < (int)g_hits.size(); i++)
+                if (p.x >= g_hits[i].r.left && p.x < g_hits[i].r.right) return i;
+            return -1;
+        };
+        if (m == WM_LBUTTONDOWN) {
+            int hit = hitAt(pt);
+            if (hit >= 0 && g_hits[hit].kind == K_TRAY) { g_downTray = hit; g_downTrayBar = h; g_cur = keep; return 0; }
+            g_downTray = -1; g_downTrayBar = nullptr;
+            Click(pt, false);
+        } else {
+            g_downTray = -1; g_downTrayBar = nullptr;
+            Click(pt, true);
+        }
         g_cur = keep;
         return 0;
     }
     case WM_LBUTTONUP:
     case WM_CAPTURECHANGED: {
+        if (m == WM_LBUTTONUP && g_downTray >= 0) {
+            int down = g_downTray; HWND downBar = g_downTrayBar;
+            g_downTray = -1; g_downTrayBar = nullptr;
+            if (downBar == h) {
+                float sc = ui::Scale(h);
+                D2D1_POINT_2F pt{ (short)LOWORD(l) / sc, (short)HIWORD(l) / sc };
+                HWND keep = g_cur; g_cur = h;
+                int hit = -1;
+                for (int i = 0; i < (int)g_hits.size(); i++)
+                    if (pt.x >= g_hits[i].r.left && pt.x < g_hits[i].r.right) { hit = i; break; }
+                if (hit == down) Click(pt, false);
+                g_cur = keep;
+            }
+            return 0;
+        }
+        if (m == WM_CAPTURECHANGED) { g_downTray = -1; g_downTrayBar = nullptr; }
         if (g_dragTrayIdx >= 0) {
             if (m == WM_LBUTTONUP && GetCapture() == h) ReleaseCapture();
             g_dragTrayIdx = -1;
