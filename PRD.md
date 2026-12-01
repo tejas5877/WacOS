@@ -6,4 +6,4 @@ Update WacOS to `renzyxx/WacOS` `build-62` (`db39716`) while keeping all custom 
 ## Tasks
 - [x] Task 1: Rebase `tejas5877/WacOS` onto `renzyxx/WacOS` `build-62` (`db39716`), inspect `554f869` / any overlapping changes, and syntax-check all modified C++ files (`seletor.cpp`, `apps.cpp`, `menubar.cpp`, `dock.cpp`).
 - [x] Task 2: Update `tools/atualizar-github.ps1` so upstream updates automatically rebase/rebuild/redeploy our custom `WacOSShell.exe` from `tejas5877/WacOS` and preserve `atualizar-github.ps1`, and enable `atualizacao_automatica=1` in `%APPDATA%\Shell\ajustes.txt`.
-- [ ] Task 3: Push to `tejas5877/WacOS`, build `WacOSShell.exe` via GitHub Actions, update local WacOS to `build-62`, deploy patched `WacOSShell.exe` + `atualizar-github.ps1`, restart via Task Scheduler, and verify live state.
+- [x] Task 3: Push to `tejas5877/WacOS`, build `WacOSShell.exe` via GitHub Actions, update local WacOS to `build-62`, deploy patched `WacOSShell.exe` + `atualizar-github.ps1`, restart via Task Scheduler, and verify live state.

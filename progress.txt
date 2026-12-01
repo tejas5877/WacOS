@@ -13,3 +13,10 @@ Status: DONE
 Summary: Added post-update custom fork overlay to tools/atualizar-github.ps1 (rebases origin/main, builds via tejas5877/WacOS Actions, deploys custom WacOSShell.exe, preserves atualizar-github.ps1, restarts via Task Scheduler) and enabled atualizacao_automatica=1 + wacos-custom-repo.txt.
 Files: tools/atualizar-github.ps1, PRD.md
 Learnings: PowerShell parser check validates syntax without running the full network update.
+---
+Timestamp: 2026-12-01T19:43:05+05:30
+Task: Task 3 - Build, update to build-62, deploy & verify
+Status: DONE
+Summary: Built WacOSShell.exe via GitHub Actions (run 46663768847), updated WacOS to build-62 (6d2705c), deployed custom WacOSShell.exe and persistent tools/atualizar-github.ps1, restarted via Task Scheduler, and verified running processes.
+Files: PRD.md, progress.txt
+Learnings: Launching via Task Scheduler keeps WacOSShell independent of the command session.
