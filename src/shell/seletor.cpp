@@ -37,7 +37,7 @@ std::vector<Entry> g_list;
 int g_sel = 0;
 int g_downIcon = -1;
 bool g_frenteNaLista;  // o 1º da lista é o app que está na frente (senão o Tab começa nele, não no 2º)
-bool g_active, g_visible;
+bool g_active, g_visible, g_fsPrev;
 float g_k = 1;  // encolhe tudo quando não cabe na tela
 RECT g_mon{};
 
@@ -209,10 +209,16 @@ void Paint() {
             tf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             tf->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             float cx = PAD_X + g_sel * PITCH + TILE / 2;
-            float lx = std::max(4.f, cx - 120.f), rx = std::min(W - 4.f, cx + 120.f);
-            const std::wstring& n = g_list[g_sel].name;
+            float lx = std::max(10.f, cx - 120.f), rx = std::min(W - 10.f, cx + 120.f);
+            if (W < 260.f) { lx = 10.f; rx = W - 10.f; }
+            std::wstring n = g_list[g_sel].name;
+            float maxTw = std::max(24.f, rx - lx);
+            if (ui::TextWidth(tf, n) > maxTw) {
+                while (n.size() > 1 && ui::TextWidth(tf, n + L"\u2026") > maxTw) n.pop_back();
+                n += L"\u2026";
+            }
             br->SetColor(dark ? D2D1::ColorF(1, 1, 1, 0.80f) : D2D1::ColorF(0, 0, 0, 0.70f));
-            dc->DrawTextW(n.c_str(), (UINT32)n.size(), tf, D2D1::RectF(lx, LABEL_CY - 10, rx, LABEL_CY + 10), br);
+            dc->DrawTextW(n.c_str(), (UINT32)n.size(), tf, D2D1::RectF(lx, LABEL_CY - 10, rx, LABEL_CY + 10), br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
             tf->Release();
         }
     }
@@ -246,10 +252,11 @@ void TakeFocus() {
 void ShowNow() {
     KillTimer(g_wnd, T_SHOWNOW);
     if (!g_visible || IsWindowVisible(g_wnd)) return;
-    if (!liquid::Leopard()) SetWindowPos(g_back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);  // Leopard: sem o vidro
-    // Ativa o seletor para tirar o foco de jogos em tela cheia (para o jogo parar de prender/recentrar o cursor no meio da tela)
-    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-    TakeFocus();
+    // Ativa o seletor só sobre janela/jogo em tela cheia (para o jogo parar de prender/recentrar o cursor no meio da tela);
+    // em apps normais mantém SWP_NOACTIVATE para não piscar barra de título/menu durante o Alt+Tab.
+    SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | (g_fsPrev ? 0u : SWP_NOACTIVATE) | SWP_SHOWWINDOW);
+    if (!liquid::Leopard()) SetWindowPos(g_back, g_wnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);  // Leopard: sem o vidro
+    if (g_fsPrev) TakeFocus();
 }
 
 void Show() {
@@ -271,11 +278,11 @@ void Show() {
     SetWindowPos(g_wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
     g_visible = true;
     Paint();
-    SetWindowPos(g_back, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
+    SetWindowPos(g_back, g_wnd, x, y, wpx, hpx, SWP_NOACTIVATE);
     // Mostra só depois que o vidro redesenhado chegou à tela: a janela do vidro guarda o que tinha da última
     // vez, e aparecendo junto com o desenho novo ela mostrava a janela antiga por um quadro ou dois.
-    bool fsPrev = jogo::Ativo() || IsFullscreenWin(g_prevFg);
-    if (g_glass && !fsPrev) { backdrop::AfterCommit(g_wnd, WM_SHOWNOW); SetTimer(g_wnd, T_SHOWNOW, 50, nullptr); }
+    g_fsPrev = jogo::Ativo() || IsFullscreenWin(g_prevFg);
+    if (g_glass && !g_fsPrev) { backdrop::AfterCommit(g_wnd, WM_SHOWNOW); SetTimer(g_wnd, T_SHOWNOW, 50, nullptr); }
     else ShowNow();
 }
 
@@ -313,11 +320,11 @@ int HitIcon(LPARAM l) {
 void Commit() {
     App* a = SelectedApp();
     HWND hw = (g_sel >= 0 && g_sel < (int)g_list.size()) ? g_list[g_sel].hwnd : nullptr;
-    if (!a) { Hide(false); return; }
-    if (hw) apps::ActivateWindow(hw);
-    else if (!a->wins.empty()) apps::Activate(*a);
     Hide(false);
-    if (!hw && a->wins.empty()) apps::Launch(*a);  // o Finder sem janela: abre uma
+    if (!a) return;
+    if (hw) apps::ActivateWindow(hw);
+    else if (a->wins.empty()) apps::Launch(*a);  // o Finder sem janela: abre uma
+    else apps::Activate(*a);
     Log(L"seletor: %ls", a->name.c_str());
 }
 
