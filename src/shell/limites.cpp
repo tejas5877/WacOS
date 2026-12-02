@@ -138,8 +138,16 @@ void CALLBACK RecheckTick(HWND, UINT, UINT_PTR, DWORD) {
         else i++;
     if (g_rechecks.empty() && g_recheckTimer) { KillTimer(nullptr, g_recheckTimer); g_recheckTimer = 0; }
     for (HWND h : due) {
-        if (h) Clamp(h);
-        else EnumWindows([](HWND w, LPARAM) -> BOOL { if (Candidate(w)) Clamp(w); return TRUE; }, 0);  // todas
+        if (h) {
+            if (IsZoomed(h)) limites::Maximizada(h);
+            else Clamp(h);
+        } else {
+            EnumWindows([](HWND w, LPARAM) -> BOOL {
+                if (IsZoomed(w)) limites::Maximizada(w);
+                else if (Candidate(w)) Clamp(w);
+                return TRUE;
+            }, 0);  // todas
+        }
     }
 }
 
@@ -150,11 +158,32 @@ void Later(HWND h, std::initializer_list<DWORD> delays) {
 }
 
 void CALLBACK OnShow(HWINEVENTHOOK, DWORD, HWND h, LONG obj, LONG child, DWORD, DWORD) {
-    if (obj != OBJID_WINDOW || child != CHILDID_SELF || !Candidate(h)) return;
+    if (obj != OBJID_WINDOW || child != CHILDID_SELF) return;
+    if (IsZoomed(h) && GetAncestor(h, GA_ROOT) == h) {
+        limites::Maximizada(h);
+        Later(h, { 600, 1800, 4500 });
+        return;
+    }
+    if (!Candidate(h)) return;
     if (GetPropW(h, L"ShellLimiteVisto")) return;  // só na primeira vez (depois o usuário manda)
     SetPropW(h, L"ShellLimiteVisto", (HANDLE)1);
     Clamp(h, true);
     Later(h, { 600, 1800, 4500 });
+}
+
+bool IsSpotify(HWND h) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (!pid) return false;
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return false;
+    wchar_t path[MAX_PATH] = {};
+    DWORD n = MAX_PATH;
+    bool ok = QueryFullProcessImageNameW(hp, 0, path, &n) != FALSE;
+    CloseHandle(hp);
+    if (!ok) return false;
+    const wchar_t* name = wcsrchr(path, L'\\');
+    return _wcsicmp(name ? name + 1 : path, L"spotify.exe") == 0;
 }
 
 }  // namespace
@@ -164,7 +193,11 @@ void limites::Start() {
     if (!g_move) g_move = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, nullptr, OnMoveEnd, 0, 0, WINEVENT_OUTOFCONTEXT | shell::SemProprio());
     if (!g_show) g_show = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, nullptr, OnShow, 0, 0, WINEVENT_OUTOFCONTEXT | shell::SemProprio());
     // as que já estavam abertas (Shell reiniciado, ou janela grande de antes passando por baixo do Dock)
-    EnumWindows([](HWND h, LPARAM) -> BOOL { if (Candidate(h)) { SetPropW(h, L"ShellLimiteVisto", (HANDLE)1); Clamp(h); } return TRUE; }, 0);
+    EnumWindows([](HWND h, LPARAM) -> BOOL {
+        if (IsZoomed(h)) limites::Maximizada(h);
+        else if (Candidate(h)) { SetPropW(h, L"ShellLimiteVisto", (HANDLE)1); Clamp(h); }
+        return TRUE;
+    }, 0);
     Later(nullptr, { 2500, 8000, 20000 });  // ao ligar o PC os apps ainda estão abrindo e se ajeitando
 }
 
@@ -199,7 +232,7 @@ void limites::Maximizada(HWND h) {
     // Antes isso contava como "por cima da barra": a correção empurrava 8 px, o app maximizava de novo e a janela pulava
     // para dentro e para fora da barra de menus (issue #24, 23/11/2026). Só corrige quem passa mais que essa borda.
     UINT dpi = GetDpiForWindow(h);
-    int borda = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + 2;
+    int borda = IsSpotify(h) ? 0 : (GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + 2);
     if (fb.top >= wa.top - borda && fb.bottom <= wa.bottom + borda) return;  // dentro da área: nada a fazer
     if (feitas.size() > 64) feitas.clear();
     if (antes.size() > 64) antes.clear();
@@ -208,7 +241,7 @@ void limites::Maximizada(HWND h) {
     static std::map<HWND, DWORD> quando;
     if (quando.size() > 64) quando.clear();
     auto& a = antes[h];
-    if (a.second > 0 && EqualRect(&a.first, &wr) && GetTickCount() - quando[h] < 300) return;
+    if (a.second > 0 && EqualRect(&a.first, &wr) && GetTickCount() - quando[h] < 1200) return;
     if (a.second >= 3 || (a.second > 0 && EqualRect(&a.first, &wr))) {
         feitas.insert(h);
         wchar_t c[64] = {}; GetClassNameW(h, c, 64);
