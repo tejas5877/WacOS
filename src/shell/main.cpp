@@ -286,8 +286,7 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
                     return 1;
                 }
                 return CallNextHookEx(g_kbHook, code, w, l);
-            } else if (g_seletorMac && k->vkCode == VK_TAB && down && !g_winDown && GetAsyncKeyState(VK_MENU) < 0 && GetAsyncKeyState(VK_CONTROL) >= 0 &&
-                       (g_altTab || !jogo::NaFrente())) {
+            } else if (g_seletorMac && k->vkCode == VK_TAB && down && !g_winDown && GetAsyncKeyState(VK_MENU) < 0 && GetAsyncKeyState(VK_CONTROL) >= 0) {
                 // issue #360: com um jogo na frente (modo jogo), o Alt+Tab fica com o Windows, que sabe tirar o jogo da tela
                 // cheia (sem borda ou exclusiva). O seletor do Shell aparecia atrás do jogo ou não levava a outra janela
                 // para a frente, e só funcionava depois de algumas tentativas
@@ -1139,11 +1138,39 @@ static void CheckFullscreen() {
     ilha::SetFullscreen(locked);  // a ilha confere sozinha a tela cheia do monitor principal (jogo, vídeo, app)
 }
 
+static bool IsExeName(HWND h, const wchar_t* target) {
+    if (!h) return false;
+    DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+    if (!pid) return false;
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hp) return false;
+    wchar_t path[MAX_PATH] = {}; DWORD n = MAX_PATH;
+    bool ok = QueryFullProcessImageNameW(hp, 0, path, &n) != FALSE;
+    CloseHandle(hp);
+    if (!ok) return false;
+    const wchar_t* base = wcsrchr(path, L'\\');
+    return !_wcsicmp(base ? base + 1 : path, target);
+}
+
+static void ClearChatGptTopmost(HWND fg) {
+    if (!fg || apps::IsShellWindow(fg) || IsExeName(fg, L"chatgpt.exe")) return;
+    DWORD eu = GetCurrentProcessId();
+    for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+        LONG ex = GetWindowLongW(w, GWL_EXSTYLE);
+        if (!(ex & WS_EX_TOPMOST)) break;
+        if (!IsWindowVisible(w) || (ex & WS_EX_TOOLWINDOW)) continue;
+        DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+        if (pid == eu) continue;
+        if (IsExeName(w, L"chatgpt.exe"))
+            SetWindowPos(w, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
 static void CALLBACK OnWinEvent(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG, DWORD, DWORD) {
     // maximizada por cima da barra/do Dock (issue #24): qualquer janela de topo (a conferência é barata e sai cedo)
     if (ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW && !shell::nativo && h && GetAncestor(h, GA_ROOT) == h) limites::Maximizada(h);
     if (ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != OBJID_WINDOW || (h != GetForegroundWindow() && h != g_fsJanela))) return;
-    if (ev == EVENT_SYSTEM_FOREGROUND) { revelar::Foreground(h); jogo::Foreground(h); }
+    if (ev == EVENT_SYSTEM_FOREGROUND) { revelar::Foreground(h); jogo::Foreground(h); ClearChatGptTopmost(h); }
     CheckFullscreen();
 }
 

@@ -45,7 +45,7 @@ const wchar_t* EXCLUDED_EXE[] = {
     L"peazip.exe", L"pea.exe",
     // SolidWorks (issue #369): com a DLL, o painel de propriedades da esquerda (PropertyManager) não aparecia ao usar uma
     // ferramenta; a árvore ficava no lugar dele
-    L"sldworks.exe",
+    L"sldworks.exe", L"spotify.exe",
     // Outlook clássico (issue #322): com a DLL, o cabeçalho da mensagem (De, Para, Assunto) sumia do Painel de Leitura
     L"outlook.exe",
     L"explorer.exe", L"dwm.exe", L"shell.exe", L"arquivos.exe", L"ajustes.exe", L"monitoratividade.exe", L"terminal.exe", L"calculadora.exe", L"notas.exe",
