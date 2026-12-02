@@ -5,6 +5,7 @@
 #include <shlwapi.h>
 #pragma comment(lib, "shlwapi.lib")
 #include <algorithm>
+#include <thread>
 
 #pragma pack(push, 4)
 struct NotifyIconData32 {  // layout fixo de 32 bits do WM_COPYDATA
@@ -258,4 +259,28 @@ void tray::Click(int i, UINT button, POINT pt) {
     SendIcon(c, left ? WM_LBUTTONDOWN : WM_RBUTTONDOWN, pt);
     SendIcon(c, button, pt);
     if (c.version >= 3) SendIcon(c, left ? NIN_SELECT : WM_CONTEXTMENU, pt);
+}
+
+void tray::Open(int i, POINT pt) {
+    if (i < 0 || i >= (int)icons.size()) return;
+    TrayIcon c = icons[i];
+    if (!IsWindow(c.hwnd)) { icons.erase(icons.begin() + i); if (g_changed) g_changed(); return; }
+    DWORD pid = 0; GetWindowThreadProcessId(c.hwnd, &pid);
+    AllowSetForegroundWindow(pid);
+    SendIcon(c, WM_LBUTTONDOWN, pt);
+    SendIcon(c, WM_LBUTTONUP, pt);
+    if (c.version >= 3) SendIcon(c, NIN_SELECT, pt);
+    // Many tray apps (Qt/OpenRGB, Everything, Windhawk, etc.) only open on double-click; send DBLCLK if single-click didn't activate the app.
+    std::thread([c, pid, pt]() {
+        Sleep(90);
+        HWND fg = GetForegroundWindow();
+        DWORD fgPid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        if (fgPid != pid && IsWindow(c.hwnd)) {
+            AllowSetForegroundWindow(pid);
+            SendIcon(c, WM_LBUTTONDBLCLK, pt);
+            SendIcon(c, WM_LBUTTONUP, pt);
+            if (c.version >= 3) SendIcon(c, NIN_SELECT, pt);
+        }
+    }).detach();
 }

@@ -2254,7 +2254,8 @@ void Click(D2D1_POINT_2F p, bool right) {
                 menubar::IconsChanged();
                 return;
             }
-            tray::Click(i, op == 1 ? WM_RBUTTONUP : WM_LBUTTONUP, spt);
+            if (op == 1) tray::Click(i, WM_RBUTTONUP, spt);
+            else tray::Open(i, spt);
         }, false);
         break;
     }
