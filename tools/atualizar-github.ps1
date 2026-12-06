@@ -153,6 +153,10 @@ if ($customRepo -and (Test-Path (Join-Path $customRepo '.git')) -and (Get-Comman
                     if (Test-Path $destShell) { Copy-Item $destShell ($destShell + '.upstream.bak') -Force }
                     Copy-Item $builtShell $destShell -Force
                     Copy-Item $builtShell ($destShell + '.custom.bak') -Force
+                    foreach ($dllName in @('WacOSWindow.dll', 'WacOSWindow32.dll')) {
+                        $builtDll = Join-Path $customTmp $dllName
+                        if (Test-Path $builtDll) { Copy-Item $builtDll (Join-Path $Bin $dllName) -Force }
+                    }
                     $destTools = Join-Path (Split-Path $Bin -Parent) 'tools'
                     foreach ($tfName in @('atualizar-github.ps1', 'backup-wacos.ps1', 'restore-win11.ps1')) {
                         $srcTf = Join-Path $customRepo "tools\$tfName"

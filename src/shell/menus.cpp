@@ -23,7 +23,7 @@ namespace {
 
 const UINT MN_SELECT = 0x01E5;  // MN_SELECTITEM (não documentada): destaca o item no menu nativo
 const ULONG_PTR KEY_MARK = 0x53484C4C;  // o mesmo de main.cpp: teclas nossas não passam pelo gancho da tecla Windows
-const UINT T_SUBMENU = 1, T_SUBCHECK = 2, T_SCROLL = 3, T_CHOOSECHECK = 4, T_SHOWNOW = 5;
+const UINT T_SUBMENU = 1, T_SUBCHECK = 2, T_SCROLL = 3, T_CHOOSECHECK = 4, T_SHOWNOW = 5, T_OPENANIM = 6;
 const UINT MN_BTNDOWN = 0x01ED, MN_BTNUP = 0x01EF;  // MN_BUTTONDOWN/UP (não documentadas): clique no item pela posição
 const UINT MN_OPENHIER = 0x01E3;  // MN_OPENHIERARCHY (não documentada): abre o submenu do item destacado
 const UINT WM_MENU_MOVE = WM_APP + 1, WM_MENU_CLICK = WM_APP + 2, WM_MENU_WHEEL = WM_APP + 3, WM_MENU_SHOWNOW = WM_APP + 4, WM_HOOK_ON = WM_USER + 1, WM_HOOK_OFF = WM_USER + 2;
@@ -63,6 +63,35 @@ std::vector<Level*> g_levels;
 HWINEVENTHOOK g_menuHook, g_focusHook, g_createHook;
 HHOOK g_mouse;
 HWND g_host;                 // janela de mensagens (timers)
+double g_openAnimT0 = 0;
+IDCompositionEffectGroup* g_openAnimFx = nullptr;
+Level* g_openAnimLv = nullptr;
+
+void StopOpenAnim() {
+    if (g_host) KillTimer(g_host, T_OPENANIM);
+    if (g_openAnimFx) {
+        if (g_openAnimLv && g_openAnimLv->s.visual && std::find(g_levels.begin(), g_levels.end(), g_openAnimLv) != g_levels.end())
+            g_openAnimLv->s.visual->SetEffect(nullptr);
+        if (auto* dev = ui::Comp()) dev->Commit();
+        g_openAnimFx->Release();
+        g_openAnimFx = nullptr;
+    }
+    g_openAnimLv = nullptr;
+}
+
+void StartOpenAnim(Level* lv) {
+    StopOpenAnim();
+    if (!lv || anim::reduceMotion || shell::Setting(L"menus_fade", L"1") != L"1") return;
+    auto* dev = ui::Comp();
+    if (!dev || !lv->s.visual || FAILED(dev->CreateEffectGroup(&g_openAnimFx))) return;
+    g_openAnimLv = lv;
+    g_openAnimFx->SetOpacity(0.f);
+    lv->s.visual->SetEffect(g_openAnimFx);
+    if (lv->glass && lv->back) backdrop::Fade(lv->back, 0.f, 0.97f, 0, 0);
+    dev->Commit();
+    g_openAnimT0 = anim::Now();
+    if (g_host) SetTimer(g_host, T_OPENANIM, 16, nullptr);
+}
 DWORD g_selfPid;
 IDWriteTextFormat *g_tf, *g_tfR, *g_tfIcon;
 int g_subWanted = -1;        // item com submenu esperando o atraso para abrir
@@ -310,6 +339,7 @@ void UpdateRects() {
 }
 
 void CloseLevel(Level* l) {
+    if (l == g_openAnimLv) StopOpenAnim();
     if (l->glass && l->back) backdrop::Detach(l->back);
     ui::GpuFree(l->s);
     if (l->wnd) DestroyWindow(l->wnd);
@@ -325,6 +355,7 @@ void ShowNative(HWND hwnd);
 // Fechando o menu inteiro (escolheu, Esc, clique fora): some em fade, como no Mac (~150 ms, desacelerando
 // no fim). Submenus trocados com o mouse fecham na hora (CloseLevel), também como no Mac.
 void FadeAll() {
+    StopOpenAnim();
     if (g_levels.empty() || shell::Setting(L"menus_fade", L"1") != L"1") return;
     IDCompositionDevice* dev = ui::Comp();
     std::vector<IDCompositionEffectGroup*> fx;
@@ -602,7 +633,7 @@ void OpenLevel(HWND native, HMENU menu, RECT nr) {
     // Com o vidro do Shell: mostra só depois que o vidro desenhado chegou à tela (em menu grande ele demora
     // mais, e aparecendo antes o menu piscava transparente). Sem resposta em 60 ms, mostra assim mesmo.
     if (l->glass) { backdrop::AfterCommit(g_host, WM_MENU_SHOWNOW); SetTimer(g_host, T_SHOWNOW, 60, nullptr); }
-    else { ShowWindow(l->back, SW_SHOWNOACTIVATE); ShowWindow(l->wnd, SW_SHOWNOACTIVATE); }
+    else { StartOpenAnim(l); ShowWindow(l->back, SW_SHOWNOACTIVATE); ShowWindow(l->wnd, SW_SHOWNOACTIVATE); }
 }
 
 void CALLBACK OnFocus(HWINEVENTHOOK, DWORD, HWND hwnd, LONG obj, LONG child, DWORD, DWORD) {
@@ -701,7 +732,17 @@ LRESULT CALLBACK HostProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_MENU_SHOWNOW || (m == WM_TIMER && w == T_SHOWNOW)) {  // o vidro já está na tela: mostra os níveis novos
         if (m == WM_TIMER) KillTimer(h, T_SHOWNOW);
         for (auto* lv : g_levels)
-            if (!IsWindowVisible(lv->wnd)) { ShowWindow(lv->back, SW_SHOWNOACTIVATE); ShowWindow(lv->wnd, SW_SHOWNOACTIVATE); }
+            if (!IsWindowVisible(lv->wnd)) { StartOpenAnim(lv); ShowWindow(lv->back, SW_SHOWNOACTIVATE); ShowWindow(lv->wnd, SW_SHOWNOACTIVATE); }
+        return 0;
+    }
+    if (m == WM_TIMER && w == T_OPENANIM) {
+        if (!g_openAnimLv || std::find(g_levels.begin(), g_levels.end(), g_openAnimLv) == g_levels.end()) { StopOpenAnim(); return 0; }
+        float u = std::min(1.f, (float)((anim::Now() - g_openAnimT0) / 100.0));
+        float e = anim::EaseOut(u);
+        if (g_openAnimFx) g_openAnimFx->SetOpacity(e);
+        if (g_openAnimLv->glass && g_openAnimLv->back) backdrop::Fade(g_openAnimLv->back, e, 0.97f + 0.03f * e, 0, 0);
+        if (auto* dev = ui::Comp()) dev->Commit();
+        if (u >= 1.f) StopOpenAnim();
         return 0;
     }
     if (m == WM_MENU_WHEEL) {

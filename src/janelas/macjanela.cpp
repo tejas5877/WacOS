@@ -1846,7 +1846,7 @@ LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         int k = HitLight(in, p);
         if (k >= 0 && k == in->press) {
-            if (k == 0) PostMessageW(in->owner, WM_SYSCOMMAND, SC_CLOSE, 0);
+            if (k == 0) PostMessageW(in->owner, (in->custom || !(in->style & WS_SYSMENU)) ? WM_CLOSE : WM_SYSCOMMAND, (in->custom || !(in->style & WS_SYSMENU)) ? 0 : SC_CLOSE, 0);
             else if (k == 1 && (in->style & WS_MINIMIZEBOX)) ShowWindow(in->owner, SW_MINIMIZE);
             else if (k == 2 && (in->style & WS_MAXIMIZEBOX) && in->custom) ShowWindow(in->owner, IsZoomed(in->owner) ? SW_RESTORE : SW_MAXIMIZE);  // (o Chromium ignora o SC_MAXIMIZE postado)
             else if (k == 2 && (in->style & WS_MAXIMIZEBOX)) ToggleZoom(in);

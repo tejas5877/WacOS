@@ -8,6 +8,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <dwmapi.h>
+#include <dcomp.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -41,10 +42,12 @@ int g_indicador = 0;         // dock_indicador: 0 ponto, 1 traço
 bool g_minNoIcone = false;   // dock_minimizar_no_icone (issue #8): minimizada vai para o ícone do app, sem miniatura no Dock
 bool g_rotulos = true;       // dock_rotulos: o nome do app ao passar o ponteiro
 bool g_hoverPreviews = true; // dock_previews: Win11-style hover window previews on Dock icons
-const UINT_PTR TIMER_PREV_SHOW = 91, TIMER_PREV_HIDE = 92;
+const UINT_PTR TIMER_PREV_SHOW = 91, TIMER_PREV_HIDE = 92, TIMER_PREV_ANIM = 93;
 struct PrevWin { HWND hwnd; std::wstring title; bool minimized; D2D1_RECT_F card{}; D2D1_RECT_F thumb{}; D2D1_RECT_F close{}; };
 HWND g_prevWnd = nullptr, g_prevHost = nullptr;
 ui::GpuSurface g_prevS;
+IDCompositionEffectGroup* g_prevAnimFx = nullptr;
+double g_prevAnimT0 = 0;
 std::vector<PrevWin> g_prevWins;
 std::map<HWND, HTHUMBNAIL> g_prevThumbs;
 std::wstring g_prevAppId;
@@ -2073,7 +2076,13 @@ void HidePreviews() {
         KillTimer(g_prevHost, TIMER_PREV_HIDE);
     }
     ClearPrevThumbs();
-    if (g_prevWnd) ShowWindow(g_prevWnd, SW_HIDE);
+    if (g_prevWnd) { KillTimer(g_prevWnd, TIMER_PREV_ANIM); ShowWindow(g_prevWnd, SW_HIDE); }
+    if (g_prevAnimFx) {
+        if (g_prevS.visual) g_prevS.visual->SetEffect(nullptr);
+        if (auto* dev = ui::Comp()) dev->Commit();
+        g_prevAnimFx->Release();
+        g_prevAnimFx = nullptr;
+    }
     g_prevOpen = false;
     g_prevHost = nullptr;
     g_prevWins.clear();
@@ -2196,6 +2205,17 @@ void ShowPreviewsForItem(int itemIdx) {
     py = std::clamp<int>(py, mon.top + 6, std::max<int>(mon.top + 6, mon.bottom - hpx - 6));
 
     g_prevOpen = true;
+    const bool animPrev = !anim::reduceMotion && g_prevS.visual;
+    if (animPrev) {
+        if (g_prevAnimFx) { g_prevAnimFx->Release(); g_prevAnimFx = nullptr; }
+        if (auto* dev = ui::Comp(); dev && SUCCEEDED(dev->CreateEffectGroup(&g_prevAnimFx))) {
+            g_prevAnimFx->SetOpacity(0.f);
+            g_prevS.visual->SetEffect(g_prevAnimFx);
+            dev->Commit();
+            g_prevAnimT0 = anim::Now();
+            SetTimer(g_prevWnd, TIMER_PREV_ANIM, 16, nullptr);
+        }
+    }
     SetWindowPos(g_prevWnd, HWND_TOPMOST, px, py, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     for (int i = 0; i < n; i++) {
         auto& pw = g_prevWins[i];
@@ -2216,7 +2236,7 @@ void ShowPreviewsForItem(int itemIdx) {
             tp.rcDestination = { (LONG)std::lround(rx * sc), (LONG)std::lround(ry * sc), (LONG)std::lround((rx + rw) * sc), (LONG)std::lround((ry + rh) * sc) };
             tp.fVisible = TRUE;
             tp.fSourceClientAreaOnly = FALSE;
-            tp.opacity = 255;
+            tp.opacity = g_prevAnimFx ? 0 : 255;
             DwmUpdateThumbnailProperties(th, &tp);
         }
     }
@@ -2236,6 +2256,29 @@ LRESULT CALLBACK PrevProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); PaintPreviews(); return 0; }
+    case WM_TIMER: {
+        if (w == TIMER_PREV_ANIM) {
+            float u = std::min(1.f, (float)((anim::Now() - g_prevAnimT0) / 110.0));
+            float e = anim::EaseOut(u);
+            if (g_prevAnimFx) g_prevAnimFx->SetOpacity(e);
+            if (auto* dev = ui::Comp()) dev->Commit();
+            BYTE op = (BYTE)std::lround(e * 255.f);
+            for (auto& [hw, th] : g_prevThumbs) if (th) {
+                DWM_THUMBNAIL_PROPERTIES tp{}; tp.dwFlags = DWM_TNP_OPACITY; tp.opacity = op;
+                DwmUpdateThumbnailProperties(th, &tp);
+            }
+            if (u >= 1.f) {
+                KillTimer(h, TIMER_PREV_ANIM);
+                if (g_prevAnimFx) {
+                    if (g_prevS.visual) g_prevS.visual->SetEffect(nullptr);
+                    if (auto* dev = ui::Comp()) dev->Commit();
+                    g_prevAnimFx->Release(); g_prevAnimFx = nullptr;
+                }
+            }
+            return 0;
+        }
+        break;
+    }
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, h, 0 };
         TrackMouseEvent(&tme);

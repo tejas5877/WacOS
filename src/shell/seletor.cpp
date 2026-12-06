@@ -5,6 +5,7 @@
 // Medidas da referência (2x): ícones de 78 pt a 101,5 pt um do outro, quadrado de 103, painel de 141 de
 // altura com 13,5 de margem nos lados e 18,5 em cima; nome a 132,5 do topo; cantos de 15.
 #include "shell.h"
+#include <dcomp.h>
 #include <map>
 #include <dwmapi.h>
 #include <algorithm>
@@ -23,9 +24,11 @@ void Metricas() {
     else if (liquid::Leopard()) { ICON = 96; PITCH = 118; TILE = 114; PAD_X = 16; PAD_TOP = 14; PANEL_H = 160; LABEL_CY = 14 + 114 + 15; }  // Leopard: ícones grandes
     else { ICON = 78; PITCH = 101.5f; TILE = 103; PAD_X = 13.5f; PAD_TOP = 18.5f; PANEL_H = 141; LABEL_CY = 132.5f; }
 }
-const UINT_PTR T_SHOW = 1, T_SHOWNOW = 2;
+const UINT_PTR T_SHOW = 1, T_SHOWNOW = 2, T_ANIM = 3;
 const UINT WM_SHOWNOW = WM_APP + 31;  // o vidro já está na tela: mostra as janelas
 const UINT SHOW_DELAY = 0;    // sem espera: a janela aparece junto com o Tab (sobra só para o temporizador antigo)
+IDCompositionEffectGroup* g_animFx = nullptr;
+double g_animT0 = 0;
 
 struct Entry { std::wstring id, name; HWND hwnd = nullptr; ID2D1Bitmap* bmp = nullptr; bool mac = false; };
 std::map<std::wstring, ID2D1Bitmap*> g_bmpCache;  // ícone de cada app, guardado entre uma abertura e outra
@@ -249,9 +252,41 @@ void TakeFocus() {
     ClipCursor(nullptr);
 }
 
+void StopAnim() {
+    KillTimer(g_wnd, T_ANIM);
+    if (g_animFx) {
+        if (g_s.visual) g_s.visual->SetEffect(nullptr);
+        if (auto* dev = ui::Comp()) dev->Commit();
+        g_animFx->Release();
+        g_animFx = nullptr;
+    }
+}
+
+void StepAnim() {
+    float u = std::min(1.f, (float)((anim::Now() - g_animT0) / 110.0));
+    float e = anim::EaseOut(u);
+    if (g_animFx) g_animFx->SetOpacity(e);
+    if (g_glass && g_back) backdrop::Fade(g_back, e, 0.96f + 0.04f * e, 0, 0);
+    if (auto* dev = ui::Comp()) dev->Commit();
+    if (u >= 1.f) StopAnim();
+}
+
 void ShowNow() {
     KillTimer(g_wnd, T_SHOWNOW);
     if (!g_visible || IsWindowVisible(g_wnd)) return;
+    StopAnim();
+    if (!g_fsPrev && !anim::reduceMotion && g_s.visual) {
+        if (auto* dev = ui::Comp()) {
+            if (SUCCEEDED(dev->CreateEffectGroup(&g_animFx))) {
+                g_animFx->SetOpacity(0.f);
+                g_s.visual->SetEffect(g_animFx);
+                if (g_glass && g_back) backdrop::Fade(g_back, 0.f, 0.96f, 0, 0);
+                dev->Commit();
+                g_animT0 = anim::Now();
+                SetTimer(g_wnd, T_ANIM, 16, nullptr);
+            }
+        }
+    }
     // Ativa o seletor só sobre janela/jogo em tela cheia (para o jogo parar de prender/recentrar o cursor no meio da tela);
     // em apps normais mantém SWP_NOACTIVATE para não piscar barra de título/menu durante o Alt+Tab.
     SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | (g_fsPrev ? 0u : SWP_NOACTIVATE) | SWP_SHOWWINDOW);
@@ -289,6 +324,7 @@ void Show() {
 void Hide(bool restorePrev = false) {
     KillTimer(g_wnd, T_SHOW);
     KillTimer(g_wnd, T_SHOWNOW);
+    StopAnim();
     bool wasFg = GetForegroundWindow() == g_wnd;
     ShowWindow(g_wnd, SW_HIDE);
     ShowWindow(g_back, SW_HIDE);
@@ -331,7 +367,7 @@ void Commit() {
 LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_PAINT: { PAINTSTRUCT ps; BeginPaint(h, &ps); EndPaint(h, &ps); Paint(); return 0; }
-    case WM_TIMER: if (w == T_SHOW) { KillTimer(h, T_SHOW); Show(); } else if (w == T_SHOWNOW) ShowNow(); return 0;  // segurança: o aviso não veio
+    case WM_TIMER: if (w == T_SHOW) { KillTimer(h, T_SHOW); Show(); } else if (w == T_SHOWNOW) ShowNow(); else if (w == T_ANIM) StepAnim(); return 0;  // segurança: o aviso não veio
     case WM_SHOWNOW: ShowNow(); return 0;
     case WM_SETCURSOR: SetCursor(LoadCursorW(nullptr, IDC_ARROW)); return TRUE;
     case WM_CLOSE: if (g_active) Hide(true); return 0;  // nunca destrói (o seletor vive enquanto o Shell vive)

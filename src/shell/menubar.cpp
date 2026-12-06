@@ -2017,6 +2017,8 @@ std::vector<ctxmenu::Item> GenericMenu(const std::wstring& title, App* app) {
     return {};
 }
 
+std::vector<std::wstring> g_recent;
+
 std::vector<ctxmenu::Item> LogoMenu() {
     std::vector<ctxmenu::Item> recent;
     {  // Itens Recentes: os atalhos mais novos de shell:Recent
@@ -2032,12 +2034,11 @@ std::vector<ctxmenu::Item> LogoMenu() {
                 FindClose(h);
             }
             std::sort(files.begin(), files.end(), [](auto& a, auto& b) { return a.first > b.first; });
-            static std::vector<std::wstring> s_recent;
-            s_recent.clear();
+            g_recent.clear();
             for (size_t k = 0; k < files.size() && k < 10; k++) {
                 std::wstring n = files[k].second.substr(files[k].second.find_last_of(L'\\') + 1);
                 n.resize(n.size() - 4);
-                s_recent.push_back(files[k].second);
+                g_recent.push_back(files[k].second);
                 recent.push_back(I(n, 4000 + (int)k));
             }
             if (recent.empty()) recent.push_back(I(Tr(L"Nenhum item"), 0, true));
@@ -2167,13 +2168,8 @@ void Click(D2D1_POINT_2F p, bool right) {
     switch (h.kind) {
     case K_LOGO: ShowAt(hit, LogoMenu(), [&](int id) {
         if (id >= 4000 && id < 4010) {  // item recente
-            PWSTR p = nullptr; SHGetKnownFolderPath(FOLDERID_Recent, 0, nullptr, &p);
-            std::wstring dir = p; CoTaskMemFree(p);
-            std::vector<std::pair<ULONGLONG, std::wstring>> files;
-            WIN32_FIND_DATAW fd; HANDLE fh = FindFirstFileW((dir + L"\\*.lnk").c_str(), &fd);
-            if (fh != INVALID_HANDLE_VALUE) { do files.push_back({ ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime, dir + L"\\" + fd.cFileName }); while (FindNextFileW(fh, &fd)); FindClose(fh); }
-            std::sort(files.begin(), files.end(), [](auto& a, auto& b) { return a.first > b.first; });
-            if (id - 4000 < (int)files.size()) Open(files[id - 4000].second.c_str());
+            size_t idx = (size_t)(id - 4000);
+            if (idx < g_recent.size()) Open(g_recent[idx].c_str());
         } else Run(id, app);
     }, false); break;
     case K_APP: ShowAt(hit, AppMenu(app), [&](int id) { Run(id, app); }); break;
@@ -2265,7 +2261,7 @@ void Click(D2D1_POINT_2F p, bool right) {
     case K_NET: {
         std::wstring ssid = g_st.ssid.empty() ? Tr(L"Conectado") : g_st.ssid;  // sem a permissão de localização o nome não vem
         bool wifi = g_st.wifiOn;
-        ShowAt(hit, { I(wifi ? L"Wi-Fi: " + ssid : L"Ethernet", 0, true), Sep(), I(Tr(L"Ajustes de Rede…"), 1) }, [](int) { Open(L"ms-settings:network"); });
+        ShowAt(hit, { I(wifi ? L"Wi-Fi: " + ssid : L"Ethernet", 0, true), Sep(), I(Tr(L"Ajustes de Rede…"), 1) }, [](int) { Open(L"ms-settings:network"); }, false);
         break;
     }
     case K_SOUND: {  // menu "Som" do Mac (som.cpp): volume, saídas e Ajustes de Som
@@ -2306,7 +2302,7 @@ void Click(D2D1_POINT_2F p, bool right) {
     case K_BATT: {
         wchar_t b[64]; swprintf_s(b, Tr(L"Bateria: %d%%"), g_st.pct);
         ShowAt(hit, { I(b, 0, true), I(g_st.charging ? Tr(L"Fonte de Energia: Carregador") : Tr(L"Fonte de Energia: Bateria"), 0, true), Sep(), I(Tr(L"Ajustes de Bateria…"), 1) },
-               [](int) { shell::OpenSettings(L"energia"); });
+               [](int) { shell::OpenSettings(L"energia"); }, false);
         break;
     }
     case K_INPUT: {  // as fontes de entrada instaladas; a escolhida vai para o app da frente
@@ -2329,7 +2325,7 @@ void Click(D2D1_POINT_2F p, bool right) {
         SYSTEMTIME st; GetLocalTime(&st);
         wchar_t full[128] = {};
         GetDateFormatEx(idioma::Locale(), DATE_LONGDATE, &st, nullptr, full, 128, nullptr);
-        ShowAt(hit, { I(full, 0, true), Sep(), I(Tr(L"Ajustes de Data e Hora…"), 1) }, [](int) { Open(L"ms-settings:dateandtime"); });
+        ShowAt(hit, { I(full, 0, true), Sep(), I(Tr(L"Ajustes de Data e Hora…"), 1) }, [](int) { Open(L"ms-settings:dateandtime"); }, false);
         break;
     }
     }

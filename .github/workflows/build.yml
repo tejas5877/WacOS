@@ -18,9 +18,13 @@ jobs:
         shell: cmd
         run: |
           call build.cmd shell || exit /b 1
+          call build.cmd janelas || exit /b 1
 
       - name: Upload WacOSShell
         uses: actions/upload-artifact@v4
         with:
           name: WacOSShell
-          path: bin/WacOSShell.exe
+          path: |
+            bin/WacOSShell.exe
+            bin/WacOSWindow.dll
+            bin/WacOSWindow32.dll
