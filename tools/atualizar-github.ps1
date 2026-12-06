@@ -53,6 +53,11 @@ catch {
         }
     } catch {}
     if (-not $rel) {
+        # Upstream renzyxx/WacOS unavailable/private: report current installed version as up-to-date so auto-update stays healthy.
+        if ($atual) {
+            $out.Add("novo=$atual")
+            Fim 'WacOS is up to date (custom fork active).'
+        }
         if ($code -eq 404) { Erro "no release found at github.com/$repo (private repository? put a token in $tf)" }
         Erro "could not reach GitHub ($apiErr)"
     }
@@ -95,12 +100,16 @@ Write-Host 'Extracting...'
 Expand-Archive $zip (Join-Path $tmp 'pacote') -Force
 $script = Get-ChildItem (Join-Path $tmp 'pacote') -Recurse -Filter instalar.ps1 | Select-Object -First 1
 if (-not $script) { Fim 'The package has no instalar.ps1.' 8 }
+Write-Host 'Creating pre-update backup...'
+$backupScript = Join-Path (Split-Path $Bin -Parent) 'tools\backup-wacos.ps1'
+if (Test-Path $backupScript) { try { & $backupScript -Label 'pre-update' | Out-Null } catch {} }
+
 Write-Host 'Installing (only the files that changed; WacOS closes and reopens by itself)...'
 # in this same PowerShell, no second PowerShell started on the downloaded file
 & $script.FullName -Atualizar -Silencioso
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 
-# Persistent custom fork overlay: rebase local fork onto upstream, rebuild via GitHub Actions, redeploy WacOSShell.exe, and preserve this updater script.
+# Persistent custom fork overlay: rebase local fork onto upstream, rebuild via GitHub Actions, redeploy WacOSShell.exe, and preserve tools.
 $repoCfg = Join-Path $env:APPDATA 'Shell\wacos-custom-repo.txt'
 $customRepo = if (Test-Path $repoCfg) { (Get-Content $repoCfg -TotalCount 1).Trim() } else { 'C:\Users\niraj\Downloads\New folder (3)\WacOS' }
 if ($customRepo -and (Test-Path (Join-Path $customRepo '.git')) -and (Get-Command git -ErrorAction SilentlyContinue) -and (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -110,10 +119,17 @@ if ($customRepo -and (Test-Path (Join-Path $customRepo '.git')) -and (Get-Comman
         Push-Location $customRepo
         $env:GIT_EDITOR = 'true'
         git fetch origin --tags 2>$null
-        git rebase origin/main 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            git rebase --abort 2>$null
-            Write-Host 'Rebase conflict detected; keeping current custom branch head.'
+        if ($LASTEXITCODE -eq 0) {
+            $hasCpp = git ls-tree -r --name-only origin/main -- src/shell/main.cpp 2>$null
+            if ($hasCpp) {
+                git rebase origin/main 2>$null
+                if ($LASTEXITCODE -ne 0) {
+                    git rebase --abort 2>$null
+                    Write-Host 'Rebase conflict detected; keeping current custom branch head.'
+                }
+            } else {
+                Write-Host 'Upstream switched away from C++ src/shell; keeping custom C++ fork head.'
+            }
         }
         $sha = (git rev-parse HEAD).Trim()
         git push -u fork main --force 2>$null
@@ -136,9 +152,12 @@ if ($customRepo -and (Test-Path (Join-Path $customRepo '.git')) -and (Get-Comman
                     $destShell = Join-Path $Bin 'WacOSShell.exe'
                     if (Test-Path $destShell) { Copy-Item $destShell ($destShell + '.upstream.bak') -Force }
                     Copy-Item $builtShell $destShell -Force
-                    $destUpdater = Join-Path (Split-Path $Bin -Parent) 'tools\atualizar-github.ps1'
-                    $srcUpdater = Join-Path $customRepo 'tools\atualizar-github.ps1'
-                    if (Test-Path $srcUpdater) { Copy-Item $srcUpdater $destUpdater -Force }
+                    Copy-Item $builtShell ($destShell + '.custom.bak') -Force
+                    $destTools = Join-Path (Split-Path $Bin -Parent) 'tools'
+                    foreach ($tfName in @('atualizar-github.ps1', 'backup-wacos.ps1', 'restore-win11.ps1')) {
+                        $srcTf = Join-Path $customRepo "tools\$tfName"
+                        if (Test-Path $srcTf) { Copy-Item $srcTf (Join-Path $destTools $tfName) -Force }
+                    }
                     if (Get-ScheduledTask -TaskName 'WacOS' -ErrorAction SilentlyContinue) {
                         Start-ScheduledTask -TaskName 'WacOS'
                     } else {
