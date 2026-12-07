@@ -2205,7 +2205,7 @@ void ShowPreviewsForItem(int itemIdx) {
     py = std::clamp<int>(py, mon.top + 6, std::max<int>(mon.top + 6, mon.bottom - hpx - 6));
 
     g_prevOpen = true;
-    const bool animPrev = !anim::reduceMotion && g_prevS.visual;
+    const bool animPrev = !anim::reduceMotion && !leve::Ativo() && g_prevS.visual;
     if (animPrev) {
         if (g_prevAnimFx) { g_prevAnimFx->Release(); g_prevAnimFx = nullptr; }
         if (auto* dev = ui::Comp(); dev && SUCCEEDED(dev->CreateEffectGroup(&g_prevAnimFx))) {
@@ -2213,7 +2213,7 @@ void ShowPreviewsForItem(int itemIdx) {
             g_prevS.visual->SetEffect(g_prevAnimFx);
             dev->Commit();
             g_prevAnimT0 = anim::Now();
-            SetTimer(g_prevWnd, TIMER_PREV_ANIM, 16, nullptr);
+            SetTimer(g_prevWnd, TIMER_PREV_ANIM, 24, nullptr);
         }
     }
     SetWindowPos(g_prevWnd, HWND_TOPMOST, px, py, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2566,7 +2566,7 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             // olhada a cada 100 ms no mouse e nas janelas (antes o Dock se redesenhava sem parar, pesado em GPU fraca)
             else if (!anim && g_autohide && View().reveal == (View().hidden ? 0.f : 1.f)) {
                 ui::FrameClock(View().icons, WM_DOCKFRAME, false);
-                SetTimer(View().icons, TIMER_HIDECHECK, 100, nullptr);
+                SetTimer(View().icons, TIMER_HIDECHECK, 250, nullptr);
             }
         }
         return 0;

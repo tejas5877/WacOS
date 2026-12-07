@@ -219,21 +219,29 @@ void limites::Maximizada(HWND h) {
     // borda de redimensionar para fora, sem moldura do DWM): fica como quer, sem briga.
     static std::set<HWND> feitas;
     static std::map<HWND, std::pair<RECT, int>> antes;  // onde estava antes da última correção, e quantas foram
+    static std::map<HWND, RECT> okRects;
     if (!h) return;
-    if (!IsZoomed(h) || IsIconic(h)) { feitas.erase(h); antes.erase(h); return; }
+    if (!IsZoomed(h) || IsIconic(h)) { feitas.erase(h); antes.erase(h); okRects.erase(h); return; }
     if (!IsWindowVisible(h) || apps::IsShellWindow(h) || feitas.count(h)) return;
     if ((GetWindowLongW(h, GWL_STYLE) & WS_CAPTION) != WS_CAPTION || GetPropW(h, L"MacJanela")) return;  // a da DLL usa o ampliar
-    HMONITOR hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-    RECT wa = shell::WorkAreaFor(hm), wr, fb;
+    RECT wr;
     if (!GetWindowRect(h, &wr)) return;
+    if (auto it = okRects.find(h); it != okRects.end() && EqualRect(&it->second, &wr)) return;
+    HMONITOR hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    RECT wa = shell::WorkAreaFor(hm), fb;
     if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &fb, sizeof(fb)))) fb = wr;
-    // A borda invisível de redimensionar (~8 px a 100%) fica para fora numa maximizada comum, e os apps de barra própria
-    // (Chromium, Spotify, Gerenciador de Tarefas) não têm moldura do DWM: as "bordas" do quadro passam dela de propósito.
-    // Antes isso contava como "por cima da barra": a correção empurrava 8 px, o app maximizava de novo e a janela pulava
-    // para dentro e para fora da barra de menus (issue #24, 23/11/2026). Só corrige quem passa mais que essa borda.
+    if (fb.top >= wa.top && fb.bottom <= wa.bottom) {
+        if (okRects.size() > 64) okRects.clear();
+        okRects[h] = wr;
+        return;
+    }
     UINT dpi = GetDpiForWindow(h);
     int borda = IsSpotify(h) ? 0 : (GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + 2);
-    if (fb.top >= wa.top - borda && fb.bottom <= wa.bottom + borda) return;  // dentro da área: nada a fazer
+    if (fb.top >= wa.top - borda && fb.bottom <= wa.bottom + borda) {
+        if (okRects.size() > 64) okRects.clear();
+        okRects[h] = wr;
+        return;  // dentro da área: nada a fazer
+    }
     if (feitas.size() > 64) feitas.clear();
     if (antes.size() > 64) antes.clear();
     // a correção vai sem esperar o app (SWP_ASYNCWINDOWPOS): esperando, um app ocupado prendia o Shell inteiro. Enquanto

@@ -2740,6 +2740,10 @@ static void TiqueOcultar() {
 }
 void menubar::SetFullscreen(bool on, HMONITOR mon, HWND janela) {
     if (!g_bar) return;
+    static bool s_lastOn = false; static HMONITOR s_lastMon = nullptr; static HWND s_lastJanela = nullptr; static DWORD s_lastCheck = 0;
+    DWORD now = GetTickCount();
+    if (now - s_lastCheck < 250 && on == s_lastOn && mon == s_lastMon && janela == s_lastJanela) return;
+    s_lastCheck = now; s_lastOn = on; s_lastMon = mon; s_lastJanela = janela;
     bool revela = false;
     if (on && mon && !bloqueio::Active() && shell::Setting(L"barra_tela_cheia", L"1") == L"1") {
         QUERY_USER_NOTIFICATION_STATE q{};
@@ -2757,6 +2761,12 @@ void menubar::SetFullscreen(bool on, HMONITOR mon, HWND janela) {
     if (revela) SetTimer(g_bar, 2, 50, nullptr);
     std::vector<HWND> all{ g_bar };
     all.insert(all.end(), g_extras.begin(), g_extras.end());
+    bool anyChange = false;
+    for (HWND b : all) {
+        bool hide = Escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST));
+        if (hide != !IsWindowVisible(b)) { anyChange = true; break; }
+    }
+    if (!anyChange) return;
     auto alheias = shell::AlheiasNoTopo();  // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
     struct Fim { std::vector<HWND>& a; ~Fim() { shell::DevolveAlheias(a); } } fim{ alheias };
     for (HWND b : all) {

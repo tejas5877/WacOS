@@ -263,10 +263,10 @@ void StopAnim() {
 }
 
 void StepAnim() {
-    float u = std::min(1.f, (float)((anim::Now() - g_animT0) / 110.0));
+    float u = std::min(1.f, (float)((anim::Now() - g_animT0) / 90.0));
     float e = anim::EaseOut(u);
     if (g_animFx) g_animFx->SetOpacity(e);
-    if (g_glass && g_back) backdrop::Fade(g_back, e, 0.96f + 0.04f * e, 0, 0);
+    if (g_glass && g_back) backdrop::Fade(g_back, e, 1.f, 0, 0);
     if (auto* dev = ui::Comp()) dev->Commit();
     if (u >= 1.f) StopAnim();
 }
@@ -275,15 +275,15 @@ void ShowNow() {
     KillTimer(g_wnd, T_SHOWNOW);
     if (!g_visible || IsWindowVisible(g_wnd)) return;
     StopAnim();
-    if (!g_fsPrev && !anim::reduceMotion && g_s.visual) {
+    if (!g_fsPrev && !anim::reduceMotion && !leve::Ativo() && g_s.visual) {
         if (auto* dev = ui::Comp()) {
             if (SUCCEEDED(dev->CreateEffectGroup(&g_animFx))) {
                 g_animFx->SetOpacity(0.f);
                 g_s.visual->SetEffect(g_animFx);
-                if (g_glass && g_back) backdrop::Fade(g_back, 0.f, 0.96f, 0, 0);
+                if (g_glass && g_back) backdrop::Fade(g_back, 0.f, 1.f, 0, 0);
                 dev->Commit();
                 g_animT0 = anim::Now();
-                SetTimer(g_wnd, T_ANIM, 16, nullptr);
+                SetTimer(g_wnd, T_ANIM, 24, nullptr);
             }
         }
     }
