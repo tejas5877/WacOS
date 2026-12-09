@@ -1090,9 +1090,16 @@ static bool IsFullscreen(HWND fg) {
     const RECT& screen = mi.rcMonitor;
     bool coversMonitor = r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom;
     if (!coversMonitor) return false;
-    if (!IsZoomed(fg)) return true;
-    RECT usable = shell::WorkAreaFor(monitor);
-    return !IsRectEmpty(&usable) && !EqualRect(&usable, &screen);
+    if (IsZoomed(fg)) {
+        if ((GetWindowLongW(fg, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) {
+            QUERY_USER_NOTIFICATION_STATE q{};
+            if (FAILED(SHQueryUserNotificationState(&q)) || q != QUNS_RUNNING_D3D_FULL_SCREEN)
+                return false;
+        }
+        RECT usable = shell::WorkAreaFor(monitor);
+        return !IsRectEmpty(&usable) && !EqualRect(&usable, &screen);
+    }
+    return true;
 }
 
 // Jogo/vídeo em tela cheia no monitor `mon` (ou o Windows em modo "não incomodar": Direct3D exclusivo,

@@ -421,16 +421,55 @@ void atalhos::MediaCommand(const std::wstring& exePath, const std::wstring& aumi
     std::thread([exePath, aumid, cmd] {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         try {
-            // sem app: a sessão atual do Windows (as teclas de mídia do teclado)
-            auto s = exePath.empty() && aumid.empty() ? wmc::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get().GetCurrentSession()
-                                                      : SessionOf(exePath, aumid);
+            static std::mutex s_lastMx;
+            static std::wstring s_lastPausedSrc;
+            auto mgr = wmc::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+            wmc::GlobalSystemMediaTransportControlsSession s{ nullptr };
+            if (!exePath.empty() || !aumid.empty()) {
+                s = SessionOf(exePath, aumid);
+            } else {
+                // Prefer any actively Playing session (and ytm-rs if present) so Play/Pause pauses background players like ytm-rs even if a browser holds CurrentSession.
+                auto sessions = mgr.GetSessions();
+                wmc::GlobalSystemMediaTransportControlsSession playing{ nullptr }, playingYtm{ nullptr }, ytm{ nullptr }, lastPaused{ nullptr };
+                std::wstring lastSrc;
+                { std::lock_guard<std::mutex> lk(s_lastMx); lastSrc = s_lastPausedSrc; }
+                for (auto cand : sessions) {
+                    std::wstring src = Lower(cand.SourceAppUserModelId().c_str());
+                    bool isYtm = src.find(L"ytm") != std::wstring::npos;
+                    bool isPlaying = false;
+                    try { isPlaying = cand.GetPlaybackInfo().PlaybackStatus() == wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing; } catch (...) {}
+                    if (isPlaying) {
+                        if (isYtm && !playingYtm) playingYtm = cand;
+                        if (!playing) playing = cand;
+                    }
+                    if (isYtm && !ytm) ytm = cand;
+                    if (!lastSrc.empty() && src == lastSrc && !lastPaused) lastPaused = cand;
+                }
+                if (cmd == 0) {
+                    s = playingYtm ? playingYtm : (playing ? playing : (lastPaused ? lastPaused : (ytm ? ytm : mgr.GetCurrentSession())));
+                } else {
+                    s = playingYtm ? playingYtm : (playing ? playing : (ytm ? ytm : (lastPaused ? lastPaused : mgr.GetCurrentSession())));
+                }
+            }
             if (s) {
-                if (cmd == 0) s.TryTogglePlayPauseAsync().get();
+                std::wstring src = Lower(s.SourceAppUserModelId().c_str());
+                if (cmd == 0) {
+                    auto info = s.GetPlaybackInfo();
+                    auto ctrl = info.Controls();
+                    bool wasPlaying = info.PlaybackStatus() == wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+                    if (wasPlaying) {
+                        { std::lock_guard<std::mutex> lk(s_lastMx); s_lastPausedSrc = src; }
+                        if (!(ctrl.IsPauseEnabled() && s.TryPauseAsync().get())) s.TryTogglePlayPauseAsync().get();
+                    } else {
+                        if (!(ctrl.IsPlayEnabled() && s.TryPlayAsync().get())) s.TryTogglePlayPauseAsync().get();
+                    }
+                }
                 else if (cmd == 1) s.TrySkipNextAsync().get();
                 else if (cmd == 2) s.TrySkipPreviousAsync().get();
                 else s.TryStopAsync().get();
             } else Log(L"mídia: nenhuma sessão de mídia para o comando %d", cmd);
         } catch (...) {}
+        winrt::uninit_apartment();
     }).detach();
 }
 

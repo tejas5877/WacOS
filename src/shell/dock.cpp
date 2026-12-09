@@ -142,6 +142,7 @@ struct DockView {
     float dragX = 0;
     bool glass = false;
     bool fullscreen = false;
+    bool fsPeek = false;
     bool hidden = false;
     float reveal = 1;
     D2D1_RECT_F bg{};
@@ -959,7 +960,7 @@ bool WantHidden() {
     // distância do ponteiro até a borda do Dock (embaixo, a de baixo; dos lados, a esquerda ou a direita)
     bool along = Vert() ? c.y >= mon.top && c.y < mon.bottom : c.x >= mon.left && c.x < mon.right;
     LONG dist = Pos() == 1 ? c.x - mon.left : Pos() == 2 ? mon.right - 1 - c.x : mon.bottom - 1 - c.y;
-    bool nearEdge = along && dist >= 0 && (dist <= 1 || (View().reveal > 0.5f && dist < (LONG)((View().bg.bottom - View().bg.top + 30) * sc)));
+    bool nearEdge = along && dist >= 0 && (dist <= 3 || (View().reveal > 0.5f && dist < (LONG)((View().bg.bottom - View().bg.top + 30) * sc)));
     if (g_smart && GetTickCount() - View().coverAt >= 100) { View().coverAt = GetTickCount(); View().covered = WindowOverDock(); }
     if (g_prevOpen && g_prevWnd && IsWindowVisible(g_prevWnd)) {
         RECT pr{};
@@ -2541,6 +2542,24 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         if (w == TIMER_HIDECHECK) {
+            if (View().fullscreen) {
+                if (bloqueio::Active() || jogo::Ativo()) { KillTimer(h, TIMER_HIDECHECK); return 0; }
+                POINT c; GetCursorPos(&c);
+                RECT mon = Monitor();
+                bool along = Vert() ? c.y >= mon.top && c.y < mon.bottom : c.x >= mon.left && c.x < mon.right;
+                LONG dist = Pos() == 1 ? c.x - mon.left : Pos() == 2 ? mon.right - 1 - c.x : mon.bottom - 1 - c.y;
+                if (along && dist >= 0 && dist <= 3) {
+                    KillTimer(h, TIMER_HIDECHECK);
+                    View().fullscreen = false;
+                    View().fsPeek = true;
+                    View().hidden = false;
+                    View().win = {};
+                    View().lastBg = {};
+                    SetWindowPos(View().icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    ui::FrameClock(View().icons, WM_DOCKFRAME, true);
+                }
+                return 0;
+            }
             if (!g_autohide) { KillTimer(h, TIMER_HIDECHECK); return 0; }
             if (WantHidden() != View().hidden) { KillTimer(h, TIMER_HIDECHECK); ui::FrameClock(View().icons, WM_DOCKFRAME, true); }
             return 0;
@@ -2554,17 +2573,27 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             float magTarget = View().mouseX >= 0 && !View().dragging ? 1.f : 0.f;
             View().magAmt += (magTarget - View().magAmt) * (1 - std::exp(-dt / 0.05f));
             if (std::fabs(magTarget - View().magAmt) < 0.002f) View().magAmt = magTarget;
-            if (g_autohide) {  // aparece com o mouse na borda de baixo
+            bool wasHidden = View().hidden;
+            if (g_autohide || View().fsPeek) {  // aparece com o mouse na borda de baixo
                 View().hidden = WantHidden();
                 View().reveal = std::clamp(View().reveal + (View().hidden ? -dt : dt) / 0.32f, 0.f, 1.f);  // 0,32 s, com a curva do Mac
             } else View().reveal = 1;
+            if (wasHidden && !View().hidden) {
+                SetWindowPos(View().icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
             for (auto& it : View().items) if (it.kind == I_MINWIN && it.leaving && SlotFactor(it) <= 0.001f) { BuildViewItems(); break; }  // o espaço fechou: sai da lista
             bool anim = Animating();
             Paint();
-            if (!anim && !g_autohide) ui::FrameClock(View().icons, WM_DOCKFRAME, false);
+            if (View().fsPeek && !anim && View().hidden && View().reveal <= 0.01f) {
+                View().fullscreen = true;
+                View().fsPeek = false;
+                ui::FrameClock(View().icons, WM_DOCKFRAME, false);
+                for (HWND wnd : { View().icons, View().back, View().thumbWnd }) if (wnd) ShowWindow(wnd, SW_HIDE);
+                if (!bloqueio::Active() && !jogo::Ativo()) SetTimer(View().icons, TIMER_HIDECHECK, 250, nullptr);
+            } else if (!anim && !g_autohide && !View().fsPeek) ui::FrameClock(View().icons, WM_DOCKFRAME, false);
             // ocultação parada (toda escondida ou toda à mostra): sem quadro a cada atualização da tela, só uma
             // olhada a cada 100 ms no mouse e nas janelas (antes o Dock se redesenhava sem parar, pesado em GPU fraca)
-            else if (!anim && g_autohide && View().reveal == (View().hidden ? 0.f : 1.f)) {
+            else if (!anim && (g_autohide || View().fsPeek) && View().reveal == (View().hidden ? 0.f : 1.f)) {
                 ui::FrameClock(View().icons, WM_DOCKFRAME, false);
                 SetTimer(View().icons, TIMER_HIDECHECK, 250, nullptr);
             }
@@ -2856,10 +2885,14 @@ void dock::Update() {
 void dock::SetFullscreen(bool on, HMONITOR monitor) {
     ForEachDock([&] {
         bool hide = on && (!monitor || DockMon() == monitor);
-        if (!View().icons || hide == View().fullscreen) return;
+        if (!View().icons) return;
+        if (hide && View().fsPeek) return;  // keep peeking until pointer leaves bottom edge
+        if (hide == View().fullscreen) return;
         View().fullscreen = hide;
+        View().fsPeek = false;
         if (hide) {
             for (HWND w : { View().icons, View().back, View().thumbWnd }) if (w) ShowWindow(w, SW_HIDE);
+            if (!bloqueio::Active() && !jogo::Ativo()) SetTimer(View().icons, TIMER_HIDECHECK, 250, nullptr);
             return;
         }
         View().win = {};
