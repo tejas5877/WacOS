@@ -70,7 +70,22 @@ static void Apply(TrayIcon& c, const NotifyIconData32& n) {
     if (n.uFlags & NIF_GUID) c.guid = n.guidItem;
 }
 
+static void PruneDead(bool notify = true) {
+    bool changed = false;
+    for (size_t i = 0; i < tray::icons.size();) {
+        if (!IsWindow(tray::icons[i].hwnd)) {
+            if (tray::icons[i].icon) DestroyIcon(tray::icons[i].icon);
+            tray::icons.erase(tray::icons.begin() + i);
+            changed = true;
+        } else {
+            ++i;
+        }
+    }
+    if (changed && notify && g_changed) g_changed();
+}
+
 static BOOL OnNotify(DWORD msg, const NotifyIconData32& n) {
+    PruneDead(false);
     int i = Find(n);
     auto& v = tray::icons;
     switch (msg) {
@@ -234,6 +249,7 @@ void tray::Stop() {
 }
 
 void tray::Keepalive() {
+    PruneDead(true);
     if (g_avisoPendente && (!OutroShellComBandeja() || GetTickCount() - g_avisoDesde > 15000)) {  // no máximo 15 s
         Log(L"bandeja: Shell antigo fechou, chamando os ícones");
         if (g_tray) SetWindowPos(g_tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -252,7 +268,7 @@ static void SendIcon(const TrayIcon& c, UINT ev, POINT pt) {
 void tray::Click(int i, UINT button, POINT pt) {
     if (i < 0 || i >= (int)icons.size()) return;
     TrayIcon c = icons[i];
-    if (!IsWindow(c.hwnd)) { icons.erase(icons.begin() + i); if (g_changed) g_changed(); return; }
+    if (!IsWindow(c.hwnd)) { if (c.icon) DestroyIcon(c.icon); icons.erase(icons.begin() + i); if (g_changed) g_changed(); return; }
     DWORD pid = 0; GetWindowThreadProcessId(c.hwnd, &pid);
     AllowSetForegroundWindow(pid);
     bool left = button == WM_LBUTTONUP;
@@ -264,7 +280,7 @@ void tray::Click(int i, UINT button, POINT pt) {
 void tray::Open(int i, POINT pt) {
     if (i < 0 || i >= (int)icons.size()) return;
     TrayIcon c = icons[i];
-    if (!IsWindow(c.hwnd)) { icons.erase(icons.begin() + i); if (g_changed) g_changed(); return; }
+    if (!IsWindow(c.hwnd)) { if (c.icon) DestroyIcon(c.icon); icons.erase(icons.begin() + i); if (g_changed) g_changed(); return; }
     DWORD pid = 0; GetWindowThreadProcessId(c.hwnd, &pid);
     AllowSetForegroundWindow(pid);
     SendIcon(c, WM_LBUTTONDOWN, pt);

@@ -2199,7 +2199,7 @@ void Click(D2D1_POINT_2F p, bool right) {
         const bool menuDark = ui::Dark() && !liquid::Leopard();
         for (int i = 0; i < (int)tray::icons.size(); i++) {
             auto& t = tray::icons[i];
-            if (t.hidden || !t.icon || tray::IsPrivacy(t)) continue;
+            if (t.hidden || !t.icon || tray::IsPrivacy(t) || !IsWindow(t.hwnd)) continue;
             std::wstring name = TrayKey(t);
             if (name.empty()) name = Tr(L"(sem nome)");
             ctxmenu::Item it = I(name, 0);
