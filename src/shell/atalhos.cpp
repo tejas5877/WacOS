@@ -453,16 +453,33 @@ void atalhos::MediaCommand(const std::wstring& exePath, const std::wstring& aumi
             }
             if (s) {
                 std::wstring src = Lower(s.SourceAppUserModelId().c_str());
-                if (cmd == 0) {
+                if (cmd == 0 || cmd == 4 || cmd == 5) {
                     auto info = s.GetPlaybackInfo();
                     auto ctrl = info.Controls();
                     bool wasPlaying = info.PlaybackStatus() == wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-                    if (wasPlaying) {
+                    bool wantPause = (cmd == 4) || (cmd == 0 && wasPlaying);
+                    bool ok = false;
+                    if (wantPause) {
                         { std::lock_guard<std::mutex> lk(s_lastMx); s_lastPausedSrc = src; }
-                        if (!(ctrl.IsPauseEnabled() && s.TryPauseAsync().get())) s.TryTogglePlayPauseAsync().get();
+                        if (ctrl.IsPauseEnabled()) ok = s.TryPauseAsync().get();
+                        if (!ok && ctrl.IsPlayPauseToggleEnabled()) ok = s.TryTogglePlayPauseAsync().get();
+                        // Verify ytm-rs actually transitioned out of Playing; if not, dispatch VK_MEDIA_PLAY_PAUSE (with KEY_MARK so our hook passes it through)
+                        Sleep(60);
+                        bool stillPlaying = false;
+                        try { stillPlaying = s.GetPlaybackInfo().PlaybackStatus() == wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing; } catch (...) {}
+                        if (stillPlaying && src.find(L"ytm") != std::wstring::npos) {
+                            INPUT in[2]{};
+                            in[0].type = INPUT_KEYBOARD; in[0].ki.wVk = VK_MEDIA_PLAY_PAUSE; in[0].ki.dwExtraInfo = 0x53484C4C;
+                            in[1].type = INPUT_KEYBOARD; in[1].ki.wVk = VK_MEDIA_PLAY_PAUSE; in[1].ki.dwFlags = KEYEVENTF_KEYUP; in[1].ki.dwExtraInfo = 0x53484C4C;
+                            SendInput(2, in, sizeof(INPUT));
+                        }
                     } else {
-                        if (!(ctrl.IsPlayEnabled() && s.TryPlayAsync().get())) s.TryTogglePlayPauseAsync().get();
+                        if (ctrl.IsPlayEnabled()) ok = s.TryPlayAsync().get();
+                        if (!ok && ctrl.IsPlayPauseToggleEnabled()) ok = s.TryTogglePlayPauseAsync().get();
                     }
+                    Log(L"mídia: cmd=%d src=%ls wasPlaying=%d wantPause=%d pauseEn=%d playEn=%d togEn=%d ok=%d",
+                        cmd, src.c_str(), wasPlaying ? 1 : 0, wantPause ? 1 : 0,
+                        ctrl.IsPauseEnabled() ? 1 : 0, ctrl.IsPlayEnabled() ? 1 : 0, ctrl.IsPlayPauseToggleEnabled() ? 1 : 0, ok ? 1 : 0);
                 }
                 else if (cmd == 1) s.TrySkipNextAsync().get();
                 else if (cmd == 2) s.TrySkipPreviousAsync().get();

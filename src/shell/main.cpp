@@ -217,8 +217,11 @@ static LRESULT CALLBACK KeyHook(int code, WPARAM w, LPARAM l) {
             }
             if (!down && g_spotSegura) { g_spotSegura = false; return 1; }
         }
-        if (k->dwExtraInfo != KEY_MARK && (vk == VK_MEDIA_PLAY_PAUSE || vk == VK_MEDIA_NEXT_TRACK || vk == VK_MEDIA_PREV_TRACK || vk == VK_MEDIA_STOP)) {
-            if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) PostMessageW(g_msg, WM_APP_VOLUME, vk, 0);
+        if (k->dwExtraInfo != KEY_MARK && (vk == VK_MEDIA_PLAY_PAUSE || vk == VK_MEDIA_NEXT_TRACK || vk == VK_MEDIA_PREV_TRACK || vk == VK_MEDIA_STOP || vk == VK_PLAY)) {
+            if (w == WM_KEYDOWN || w == WM_SYSKEYDOWN) {
+                Log(L"mídia hook: vk=0x%02X", (unsigned)vk);
+                PostMessageW(g_msg, WM_APP_VOLUME, vk, 0);
+            }
             return 1;
         }
     }
@@ -1463,6 +1466,18 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (shi && r.right > r.left) { shi->rc = r; SetTimer(g_msg, 7, 450, nullptr); return TRUE; }  // e o Dock se atualiza logo depois
             break;
         }
+        case HSHELL_APPCOMMAND: {
+            int ac = GET_APPCOMMAND_LPARAM(l);
+            if (ac == APPCOMMAND_MEDIA_PLAY_PAUSE || ac == APPCOMMAND_MEDIA_PLAY || ac == APPCOMMAND_MEDIA_PAUSE ||
+                ac == APPCOMMAND_MEDIA_NEXTTRACK || ac == APPCOMMAND_MEDIA_PREVIOUSTRACK || ac == APPCOMMAND_MEDIA_STOP) {
+                Log(L"mídia appcmd: %d", ac);
+                int mc = ac == APPCOMMAND_MEDIA_NEXTTRACK ? 1 : ac == APPCOMMAND_MEDIA_PREVIOUSTRACK ? 2 : ac == APPCOMMAND_MEDIA_STOP ? 3 :
+                         ac == APPCOMMAND_MEDIA_PAUSE ? 4 : ac == APPCOMMAND_MEDIA_PLAY ? 5 : 0;
+                atalhos::MediaCommand(L"", L"", mc);
+                return TRUE;
+            }
+            break;
+        }
         }
         return 0;
     }
@@ -1583,8 +1598,8 @@ static LRESULT CALLBACK MsgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_CAPTURA: Screenshot((int)w, l != 0); return 0;
     case WM_APP_VOLUME:
         if (w == VK_F14 || w == VK_F15) { central::BrilhoPasso(w == VK_F15 ? 1 : -1); return 0; }  // brilho (issue #38)
-        if (w == VK_MEDIA_PLAY_PAUSE || w == VK_MEDIA_NEXT_TRACK || w == VK_MEDIA_PREV_TRACK || w == VK_MEDIA_STOP) {  // issue #37
-            atalhos::MediaCommand(L"", L"", w == VK_MEDIA_NEXT_TRACK ? 1 : w == VK_MEDIA_PREV_TRACK ? 2 : w == VK_MEDIA_STOP ? 3 : 0);
+        if (w == VK_MEDIA_PLAY_PAUSE || w == VK_MEDIA_NEXT_TRACK || w == VK_MEDIA_PREV_TRACK || w == VK_MEDIA_STOP || w == VK_PLAY) {  // issue #37
+            atalhos::MediaCommand(L"", L"", w == VK_MEDIA_NEXT_TRACK ? 1 : w == VK_MEDIA_PREV_TRACK ? 2 : w == VK_MEDIA_STOP ? 3 : w == VK_PLAY ? 5 : 0);
             return 0;
         }
         som::Key((UINT)w, l != 0); return 0;
